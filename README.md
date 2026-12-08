@@ -9,7 +9,13 @@ with, installed and updated by that binary's own installer (`silo node install`)
 matches the server's build. The app finds the server, pairs with it, shows the node's state, and
 restarts or removes it.
 
-Status: early scaffold. Pairing waits on the server's pairing routes.
+Status: pre-release. Pairing works against a server with the pairing routes.
+
+**Release blocker:** before the first release, the app must check that the node binary it
+downloads is signed with Silo's Developer ID (Team ID requirement via `SecStaticCodeCheckValidity`)
+before running it. Until the server's release build signs the darwin node binary, the only check is
+the SHA-256 from the pasted pairing text, which proves the file matches the text, not that the text
+came from a Silo server the user runs.
 
 ## Build
 

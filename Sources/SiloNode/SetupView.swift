@@ -9,6 +9,7 @@ struct SetupView: View {
     @Binding var pairingText: String
     let monitor: NodeMonitor
     @State private var runner = PairingRunner()
+    @State private var confirming: PairingText?
 
     private var pairing: PairingText? { PairingText(pairingText) }
 
@@ -48,19 +49,31 @@ struct SetupView: View {
                 }
             }
             Section {
-                Button(addLabel) {
-                    guard let pairing else { return }
-                    Task {
-                        await runner.pair(pairing)
-                        await monitor.refresh()
-                    }
-                }
-                .disabled(pairing == nil || runner.isRunning)
-                .keyboardShortcut(.defaultAction)
+                // No default action: Return must not start an install.
+                Button(addLabel) { confirming = pairing }
+                    .disabled(pairing == nil || runner.isRunning)
             }
         }
         .formStyle(.grouped)
         .frame(width: 480)
+        .confirmationDialog(confirmTitle, isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
+                            titleVisibility: .visible) {
+            Button("Install and Run") {
+                guard let pairing = confirming else { return }
+                confirming = nil
+                Task {
+                    await runner.pair(pairing)
+                    await monitor.refresh()
+                }
+            }
+            Button("Cancel", role: .cancel) { confirming = nil }
+        } message: {
+            Text("Silo Node will download software from this server and run it on this Mac. Continue only if you copied this text from your own Silo server's Admin page.")
+        }
+    }
+
+    private var confirmTitle: String {
+        "Install the Silo node from \(confirming?.core.host() ?? "this server")?"
     }
 
     private var addLabel: String {
