@@ -16,20 +16,8 @@ struct SiloNodeApp: App {
 
         Window("Set Up Silo Node", id: SetupView.windowID) {
             SetupView(pairingText: $pairingText)
-                .onOpenURL { url in openPairing(url) }
         }
         .windowResizability(.contentSize)
-        .handlesExternalEvents(matching: ["pair"])
-    }
-}
-
-extension SiloNodeApp {
-    /// A `silonode://pair…` link opened from Admin on this Mac fills in the
-    /// setup window.
-    private func openPairing(_ url: URL) {
-        guard PairingLink(url.absoluteString) != nil else { return }
-        pairingText = url.absoluteString
-        NSApplication.shared.activate()
     }
 }
 

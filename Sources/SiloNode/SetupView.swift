@@ -1,14 +1,16 @@
 import SwiftUI
 
-/// Setup: the pairing from Admin > Nodes > Add a Mac, opened as a link on
-/// this Mac or pasted as text. Installing from it waits on the server's
-/// pairing routes; until then the window says how to add the node by hand.
+/// Setup: the pairing text from Admin > Nodes > Add a Mac, pasted here. The
+/// window names the server the text points at before anything is downloaded,
+/// since pasted text can come from anywhere. Installing from it waits on the
+/// server's pairing routes; until then the window says how to add the node by
+/// hand.
 struct SetupView: View {
     static let windowID = "setup"
 
     @Binding var pairingText: String
 
-    private var pairing: PairingLink? { PairingLink(pairingText) }
+    private var pairing: PairingText? { PairingText(pairingText) }
 
     var body: some View {
         Form {
@@ -18,6 +20,10 @@ struct SetupView: View {
                     .lineLimit(3...6)
                 if let pairing {
                     LabeledContent("Server", value: pairing.core.host() ?? pairing.core.absoluteString)
+                    if pairing.isUnencrypted {
+                        Text("This connection isn't encrypted. Pair only on a network you trust.")
+                            .foregroundStyle(.orange)
+                    }
                 } else if !pairingText.isEmpty {
                     Text("This isn't pairing text from Silo. Copy it again from Add a Mac.")
                         .foregroundStyle(.red)

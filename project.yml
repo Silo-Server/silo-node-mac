@@ -29,10 +29,6 @@ targets:
         LSUIElement: true
         LSApplicationCategoryType: public.app-category.utilities
         NSLocalNetworkUsageDescription: Silo Node connects to your Silo server on your local network.
-        CFBundleURLTypes:
-          - CFBundleURLName: org.siloserver.node.pairing
-            CFBundleURLSchemes:
-              - silonode
     entitlements:
       path: Sources/SiloNode/SiloNode.entitlements
       properties: {}
