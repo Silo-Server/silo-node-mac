@@ -15,7 +15,7 @@ struct SiloNodeApp: App {
         }
 
         Window("Set Up Silo Node", id: SetupView.windowID) {
-            SetupView(pairingText: $pairingText)
+            SetupView(pairingText: $pairingText, monitor: monitor)
         }
         .windowResizability(.contentSize)
     }
