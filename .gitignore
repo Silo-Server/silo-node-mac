@@ -1,0 +1,6 @@
+/build/
+/SiloNode.xcodeproj/
+/dist/
+.DS_Store
+xcuserdata/
+/Sources/SiloNode/Info.plist
