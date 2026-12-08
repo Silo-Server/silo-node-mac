@@ -4,7 +4,7 @@ import SwiftUI
 @main
 struct SiloNodeApp: App {
     @State private var monitor = NodeMonitor()
-    @State private var browser = ServerBrowser()
+    @State private var pairingText = ""
 
     var body: some Scene {
         MenuBarExtra {
@@ -15,9 +15,21 @@ struct SiloNodeApp: App {
         }
 
         Window("Set Up Silo Node", id: SetupView.windowID) {
-            SetupView(browser: browser)
+            SetupView(pairingText: $pairingText)
+                .onOpenURL { url in openPairing(url) }
         }
         .windowResizability(.contentSize)
+        .handlesExternalEvents(matching: ["pair"])
+    }
+}
+
+extension SiloNodeApp {
+    /// A `silonode://pair…` link opened from Admin on this Mac fills in the
+    /// setup window.
+    private func openPairing(_ url: URL) {
+        guard PairingLink(url.absoluteString) != nil else { return }
+        pairingText = url.absoluteString
+        NSApplication.shared.activate()
     }
 }
 
