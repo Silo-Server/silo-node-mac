@@ -38,6 +38,22 @@ struct NodeJobs: Equatable, Sendable {
     var total: Int { video + audio + remux + trickplay + other }
 }
 
+/// The shared folders the server maps to this Mac (Admin › Nodes › Path
+/// mappings), from health's `path_mappings`. Health counts them and says
+/// which the node can't read without naming them; Admin names them. Titles in
+/// a folder the node can't read play on another node meanwhile.
+struct SharedFolders: Equatable, Sendable {
+    var count: Int
+    /// Folders the node can't see, usually a share that isn't mounted, or
+    /// one macOS holds while it asks whether the node may read it.
+    var missing = 0
+    /// Folders the node sees but may not read: macOS was told not to let it
+    /// read network volumes (Privacy & Security › Files & Folders).
+    var denied = 0
+
+    var unreadable: Int { missing + denied }
+}
+
 /// One reading of the node, which the status item and the panel show.
 struct NodeSnapshot: Equatable, Sendable {
     var status: NodeStatus = .notInstalled
@@ -47,9 +63,16 @@ struct NodeSnapshot: Equatable, Sendable {
     /// Free space on the volume the node writes video to.
     var scratchFree: Int64?
     var ffmpeg: String?
+    /// Absent unless the node reads media from shared folders on this Mac.
+    var sharedFolders: SharedFolders?
     /// CPU and memory of the node and its FFmpeg processes; measured only
     /// while the panel is open.
     var usage: ResourceUsage?
+
+    /// A mapped shared folder can't be read while the node is in service.
+    var foldersUnreadable: Bool {
+        status == .running && (sharedFolders?.unreadable ?? 0) > 0
+    }
 }
 
 /// The part of the node's `GET /api/v1/health` answer the app reads.
@@ -68,6 +91,14 @@ struct NodeHealth: Decodable, Sendable {
         }
     }
 
+    struct PathMappings: Decodable, Sendable {
+        let count: Int
+        /// Positions of the folders the node can't see.
+        let missing: [Int]?
+        /// Positions of the folders the node may not read.
+        let denied: [Int]?
+    }
+
     let status: String
     let activeJobs: Int
     let activeJobsByKind: [String: Int]?
@@ -76,6 +107,8 @@ struct NodeHealth: Decodable, Sendable {
     let keyRejected: Bool?
     /// Present while the server has not enabled a paired node.
     let pairing: PairingWait?
+    /// Present while the node reads media from mapped shared folders.
+    let pathMappings: PathMappings?
 
     enum CodingKeys: String, CodingKey {
         case status
@@ -85,6 +118,13 @@ struct NodeHealth: Decodable, Sendable {
         case artifacts
         case keyRejected = "key_rejected"
         case pairing
+        case pathMappings = "path_mappings"
+    }
+
+    var sharedFolders: SharedFolders? {
+        guard let pathMappings, pathMappings.count > 0 else { return nil }
+        return SharedFolders(count: pathMappings.count, missing: pathMappings.missing?.count ?? 0,
+                             denied: pathMappings.denied?.count ?? 0)
     }
 
     var nodeStatus: NodeStatus {
@@ -193,6 +233,7 @@ final class NodeMonitor {
             next.build = health.build?.display
             next.jobs = health.jobs
             next.scratchFree = health.scratchFree
+            next.sharedFolders = health.sharedFolders
         } else {
             next.status = await launchd.isRunning(NodeInstall.launchdLabel) ? .notConnected : .stopped
         }
@@ -217,7 +258,7 @@ final class NodeMonitor {
             return (.seconds(2), .milliseconds(250))
         }
         if snapshot.jobs.total > 0 { return (.seconds(10), .seconds(2)) }
-        if snapshot.status.needsAttention { return (.seconds(15), .seconds(3)) }
+        if snapshot.status.needsAttention || snapshot.foldersUnreadable { return (.seconds(15), .seconds(3)) }
         return (.seconds(60), .seconds(15))
     }
 

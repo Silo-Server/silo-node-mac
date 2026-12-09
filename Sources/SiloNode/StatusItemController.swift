@@ -85,7 +85,7 @@ struct MenuBarIcon: Equatable {
     init(_ snapshot: NodeSnapshot) {
         switch snapshot.status {
         case .notInstalled: mark = .dimmed
-        case let status where status.needsAttention: mark = .attention
+        case let status where status.needsAttention || snapshot.foldersUnreadable: mark = .attention
         default: mark = .normal
         }
         count = snapshot.status == .running ? snapshot.jobs.total : 0

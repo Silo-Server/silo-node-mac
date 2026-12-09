@@ -110,9 +110,30 @@ enum Samples {
     static let converting = snapshot(.running, jobs: NodeJobs(video: 2, audio: 1),
                                      usage: ResourceUsage(cpuPercent: 143, memoryBytes: 312_000_000))
 
+    static var sharesReady: NodeSnapshot {
+        var snapshot = ready
+        snapshot.sharedFolders = SharedFolders(count: 2, missing: 0)
+        return snapshot
+    }
+
+    static var shareMissing: NodeSnapshot {
+        var snapshot = ready
+        snapshot.sharedFolders = SharedFolders(count: 2, missing: 1)
+        return snapshot
+    }
+
+    static var shareDenied: NodeSnapshot {
+        var snapshot = ready
+        snapshot.sharedFolders = SharedFolders(count: 1, denied: 1)
+        return snapshot
+    }
+
     static let snapshots: [(String, NodeSnapshot)] = [
         ("not-set-up", snapshot(.notInstalled)),
         ("ready", ready),
+        ("shares-ready", sharesReady),
+        ("share-missing", shareMissing),
+        ("share-denied", shareDenied),
         ("converting", converting),
         ("waiting", snapshot(.waiting(PairingWait(state: "failed", reason: "unreachable")))),
         ("not-responding", snapshot(.notConnected)),

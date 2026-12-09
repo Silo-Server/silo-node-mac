@@ -78,6 +78,10 @@ struct StatusPanel: View {
             if let ffmpeg = snapshot.ffmpeg {
                 InfoRow(symbol: "film.stack", label: "FFmpeg", value: ffmpeg)
             }
+            if let folders = snapshot.sharedFolders {
+                InfoRow(symbol: "externaldrive.connected.to.line.below", label: "Shared folders", value: Self.folders(folders))
+                    .help("Folders on shares this Mac mounts, which the node reads media from. Admin › Nodes lists them.")
+            }
             if let free = snapshot.scratchFree {
                 InfoRow(symbol: "internaldrive", label: "Free space", value: ByteCountFormatter.string(fromByteCount: free, countStyle: .file))
             }
@@ -120,6 +124,15 @@ struct StatusPanel: View {
 
     private static func converting(_ count: Int) -> String {
         count == 1 ? "1 converting" : "\(count) converting"
+    }
+
+    private static func folders(_ folders: SharedFolders) -> String {
+        switch (folders.missing, folders.denied) {
+        case (0, 0): folders.count == 1 ? "Connected" : "All \(folders.count) connected"
+        case (_, 0): "\(folders.missing) of \(folders.count) missing"
+        case (0, _): "\(folders.denied) of \(folders.count) not allowed"
+        default: "\(folders.unreadable) of \(folders.count) unavailable"
+        }
     }
 
     private static func cpu(_ usage: ResourceUsage?) -> String {
@@ -310,7 +323,8 @@ extension NodeSnapshot {
         case .waiting: "hourglass"
         case .keyRejected: "xmark"
         case .draining: "arrow.down.to.line"
-        case .running: jobs.total > 0 ? "play.fill" : "checkmark"
+        case .running:
+            if jobs.total > 0 { "play.fill" } else if foldersUnreadable { "exclamationmark" } else { "checkmark" }
         }
     }
 
@@ -320,15 +334,31 @@ extension NodeSnapshot {
         case .stopped, .notConnected, .waiting: .orange
         case .keyRejected: .red
         case .draining: .blue
-        case .running: jobs.total > 0 ? .blue : .green
+        case .running:
+            if jobs.total > 0 { .blue } else if foldersUnreadable { .orange } else { .green }
         }
     }
 
     @MainActor
     func callout(_ actions: PanelActions) -> Callout? {
         switch status {
-        case .notInstalled, .running:
+        case .notInstalled:
             return nil
+        case .running:
+            guard foldersUnreadable, let folders = sharedFolders else { return nil }
+            let showFolders: [Callout.Action] = server == nil ? [] : [.init(title: "Show Folders in Silo", run: actions.openAdmin)]
+            if folders.denied > 0 {
+                // Asked once; after "Don't Allow" macOS never asks again.
+                let text = folders.denied == 1
+                    ? "macOS doesn't let the node read a shared folder. Turn on Network Volumes for “silo” in Privacy & Security › Files & Folders."
+                    : "macOS doesn't let the node read \(folders.denied) shared folders. Turn on Network Volumes for “silo” in Privacy & Security › Files & Folders."
+                return Callout(tone: .orange, symbol: "lock.trianglebadge.exclamationmark", text: text,
+                               actions: [.init(title: "Open Settings", run: actions.openPrivacySettings)] + showFolders)
+            }
+            let text = folders.missing == 1
+                ? "A shared folder the node reads media from isn't connected. Titles in it play on another node until you connect the share again."
+                : "\(folders.missing) shared folders the node reads media from aren't connected. Titles in them play on another node until you connect the shares again."
+            return Callout(tone: .orange, symbol: "externaldrive.badge.exclamationmark", text: text, actions: showFolders)
         case .stopped:
             return Callout(tone: .orange, symbol: "pause.circle.fill",
                            text: "The node isn't running, so Silo can't send video to this Mac.",

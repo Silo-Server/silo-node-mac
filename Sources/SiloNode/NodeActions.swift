@@ -7,6 +7,7 @@ import ServiceManagement
 struct PanelActions {
     var openSetup: () -> Void = {}
     var openAdmin: () -> Void = {}
+    var openPrivacySettings: () -> Void = {}
     var showLog: () -> Void = {}
     var restart: () -> Void = {}
     var start: () -> Void = {}
@@ -24,6 +25,12 @@ enum NodeActions {
             openAdmin: {
                 closePanel()
                 if let admin = monitor.snapshot.server?.appending(path: "admin/nodes") { NSWorkspace.shared.open(admin) }
+            },
+            openPrivacySettings: {
+                closePanel()
+                if let settings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders") {
+                    NSWorkspace.shared.open(settings)
+                }
             },
             showLog: { closePanel(); NSWorkspace.shared.open(monitor.install.log) },
             restart: { closePanel(); Task { await restart(monitor) } },
