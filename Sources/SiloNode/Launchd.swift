@@ -18,6 +18,14 @@ struct Launchd: Sendable {
     func restart(_ label: String) async -> Bool {
         await ProcessRunner.run("/bin/launchctl", ["kickstart", "-k", "\(domain)/\(label)"])?.status == 0
     }
+
+    /// Starts the job, loading its agent from `plist` first when launchd
+    /// does not have it (after a `launchctl bootout`, say).
+    func start(_ label: String, plist: URL) async -> Bool {
+        if await ProcessRunner.run("/bin/launchctl", ["kickstart", "\(domain)/\(label)"])?.status == 0 { return true }
+        _ = await ProcessRunner.run("/bin/launchctl", ["bootstrap", domain, plist.path])
+        return await ProcessRunner.run("/bin/launchctl", ["kickstart", "\(domain)/\(label)"])?.status == 0
+    }
 }
 
 /// Runs a command and collects its output.

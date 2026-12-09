@@ -42,6 +42,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.siloserver.node
         PRODUCT_NAME: Silo Node
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
   SiloNodeTests:
     type: bundle.unit-test
     platform: macOS

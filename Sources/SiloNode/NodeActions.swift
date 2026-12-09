@@ -1,0 +1,109 @@
+import AppKit
+import ServiceManagement
+
+/// What the panel's buttons do. A struct of closures, so previews can show
+/// the panel without a node.
+@MainActor
+struct PanelActions {
+    var openSetup: () -> Void = {}
+    var openAdmin: () -> Void = {}
+    var showLog: () -> Void = {}
+    var restart: () -> Void = {}
+    var start: () -> Void = {}
+    var remove: () -> Void = {}
+    var setOpenAtLogin: (Bool) -> Void = { _ in }
+    var quit: () -> Void = {}
+}
+
+/// The actions on the node on this Mac.
+@MainActor
+enum NodeActions {
+    static func panelActions(monitor: NodeMonitor, openSetup: @escaping () -> Void, closePanel: @escaping () -> Void) -> PanelActions {
+        PanelActions(
+            openSetup: { closePanel(); openSetup() },
+            openAdmin: {
+                closePanel()
+                if let admin = monitor.snapshot.server?.appending(path: "admin/nodes") { NSWorkspace.shared.open(admin) }
+            },
+            showLog: { closePanel(); NSWorkspace.shared.open(monitor.install.log) },
+            restart: { closePanel(); Task { await restart(monitor) } },
+            start: { Task { await start(monitor) } },
+            remove: { closePanel(); Task { await remove(monitor) } },
+            setOpenAtLogin: { LoginItem.set($0) },
+            quit: { NSApplication.shared.terminate(nil) }
+        )
+    }
+
+    /// Restarts the node, after asking when it is converting video: a restart
+    /// ends those streams.
+    static func restart(_ monitor: NodeMonitor) async {
+        let jobs = monitor.snapshot.jobs.total
+        if jobs > 0 {
+            let alert = NSAlert()
+            alert.messageText = "Restart the node now?"
+            alert.informativeText = jobs == 1
+                ? "It is converting a video for Silo. Restarting stops that stream."
+                : "It is converting \(jobs) videos for Silo. Restarting stops those streams."
+            alert.addButton(withTitle: "Restart")
+            alert.addButton(withTitle: "Cancel")
+            NSApplication.shared.activate()
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
+        let launchd = Launchd()
+        if await !launchd.restart(NodeInstall.launchdLabel) {
+            _ = await launchd.start(NodeInstall.launchdLabel, plist: monitor.install.plist)
+        }
+        await monitor.refresh()
+    }
+
+    static func start(_ monitor: NodeMonitor) async {
+        _ = await Launchd().start(NodeInstall.launchdLabel, plist: monitor.install.plist)
+        await monitor.refresh()
+    }
+
+    /// Removes the node from this Mac with `silo node uninstall`, after
+    /// asking. The server keeps its row; Admin > Nodes deletes it.
+    static func remove(_ monitor: NodeMonitor) async {
+        let alert = NSAlert()
+        alert.messageText = "Remove the Silo node from this Mac?"
+        var text = "The node stops and its files are removed. Silo stops sending video to this Mac."
+        if monitor.snapshot.jobs.total > 0 { text += " Streams it is converting now will stop." }
+        alert.informativeText = text + " Delete it in Admin > Nodes as well."
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Remove")
+        alert.addButton(withTitle: "Cancel")
+        NSApplication.shared.activate()
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let output = await ProcessRunner.run(monitor.install.binary.path, ["node", "uninstall"])
+        await monitor.refresh()
+        if output?.status != 0 {
+            let failure = NSAlert()
+            failure.messageText = "The node could not be removed"
+            let detail = output?.stderr.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            failure.informativeText = detail.isEmpty ? "Run \"silo node uninstall\" in Terminal to see why." : detail
+            failure.runModal()
+        }
+    }
+}
+
+/// Opening Silo Node at login (`SMAppService`). The node itself runs at
+/// login either way; this only brings back the menu bar item.
+@MainActor
+enum LoginItem {
+    static var isEnabled: Bool { SMAppService.mainApp.status == .enabled }
+
+    static func set(_ enabled: Bool) {
+        do {
+            if enabled {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = enabled ? "Silo Node could not be added to Login Items" : "Silo Node could not be removed from Login Items"
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
+        }
+    }
+}

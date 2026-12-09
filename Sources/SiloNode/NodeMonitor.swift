@@ -1,42 +1,55 @@
 import Foundation
 import Observation
 
-/// What the menu shows about the node on this Mac.
+/// What the node on this Mac is doing.
 enum NodeStatus: Equatable, Sendable {
     /// No node is installed on this Mac.
     case notInstalled
     /// Installed, but launchd is not running it.
     case stopped
-    /// Running, but its health route does not answer yet. The node opens its
-    /// port only once the server accepted its key.
+    /// Running, but its health route does not answer (yet).
     case notConnected
-    /// Paired, but the server has not enabled the node yet (or the pairing
-    /// ended before it did).
+    /// Paired, but the server has not enabled the node yet, or the pairing
+    /// ended before it did.
     case waiting(PairingWait)
-    /// Answering health; `activeJobs` streams and other jobs in progress.
-    case running(activeJobs: Int)
+    /// The server refuses the node's key: the node was deleted in Admin, or
+    /// its key changed.
+    case keyRejected
+    /// Finishing its streams; the server sends it no new work.
+    case draining
+    case running
 
-    var symbolName: String {
+    var needsAttention: Bool {
         switch self {
-        case .notInstalled: "display.trianglebadge.exclamationmark"
-        case .stopped: "pause.circle"
-        case .notConnected: "exclamationmark.circle"
-        case .waiting: "hourglass"
-        case .running(let jobs): jobs > 0 ? "film.stack.fill" : "checkmark.circle"
+        case .stopped, .notConnected, .waiting, .keyRejected: true
+        case .notInstalled, .draining, .running: false
         }
     }
+}
 
-    var title: String {
-        switch self {
-        case .notInstalled: "Not set up"
-        case .stopped: "Stopped"
-        case .notConnected: "Not connected to the server"
-        case .waiting(let wait): wait.isClosed ? "Pairing ended" : "Waiting for the server to enable this Mac"
-        case .running(0): "Ready"
-        case .running(1): "Converting 1 video"
-        case .running(let jobs): "Converting \(jobs) videos"
-        }
-    }
+/// The jobs the node is running, from health's `active_jobs_by_kind`.
+struct NodeJobs: Equatable, Sendable {
+    var video = 0
+    var audio = 0
+    var remux = 0
+    var trickplay = 0
+    var other = 0
+
+    var total: Int { video + audio + remux + trickplay + other }
+}
+
+/// One reading of the node, which the status item and the panel show.
+struct NodeSnapshot: Equatable, Sendable {
+    var status: NodeStatus = .notInstalled
+    var server: URL?
+    var build: String?
+    var jobs = NodeJobs()
+    /// Free space on the volume the node writes video to.
+    var scratchFree: Int64?
+    var ffmpeg: String?
+    /// CPU and memory of the node and its FFmpeg processes; measured only
+    /// while the panel is open.
+    var usage: ResourceUsage?
 }
 
 /// The part of the node's `GET /api/v1/health` answer the app reads.
@@ -45,84 +58,198 @@ struct NodeHealth: Decodable, Sendable {
         let display: String?
     }
 
+    struct Artifacts: Decodable, Sendable {
+        let fsUsedBytes: Int64?
+        let fsTotalBytes: Int64?
+
+        enum CodingKeys: String, CodingKey {
+            case fsUsedBytes = "fs_used_bytes"
+            case fsTotalBytes = "fs_total_bytes"
+        }
+    }
+
     let status: String
     let activeJobs: Int
+    let activeJobsByKind: [String: Int]?
     let build: Build?
+    let artifacts: Artifacts?
+    let keyRejected: Bool?
     /// Present while the server has not enabled a paired node.
     let pairing: PairingWait?
 
     enum CodingKeys: String, CodingKey {
         case status
         case activeJobs = "active_jobs"
+        case activeJobsByKind = "active_jobs_by_kind"
         case build
+        case artifacts
+        case keyRejected = "key_rejected"
         case pairing
+    }
+
+    var nodeStatus: NodeStatus {
+        if keyRejected == true { return .keyRejected }
+        if let pairing { return .waiting(pairing) }
+        if status == "draining" || status == "drained" { return .draining }
+        return .running
+    }
+
+    var jobs: NodeJobs {
+        let kinds = activeJobsByKind ?? [:]
+        var jobs = NodeJobs(video: kinds["video_transcode"] ?? 0, audio: kinds["audio_transcode"] ?? 0,
+                            remux: kinds["remux"] ?? 0, trickplay: kinds["trickplay"] ?? 0)
+        jobs.other = max(0, activeJobs - jobs.total)
+        return jobs
+    }
+
+    var scratchFree: Int64? {
+        guard let used = artifacts?.fsUsedBytes, let total = artifacts?.fsTotalBytes, total > 0 else { return nil }
+        return max(0, total - used)
     }
 }
 
-/// Watches the node on this Mac: whether launchd runs it, and its local
-/// health answer.
+/// Watches the node on this Mac by asking its local health route.
+///
+/// It is built to cost next to nothing while nobody looks: one request to
+/// 127.0.0.1 a minute when idle, every 10 seconds while the node converts
+/// video (for the count in the menu bar), and every 2 seconds only while the
+/// panel is open, which is also the only time it measures CPU and memory.
+/// launchctl runs only when health does not answer, to tell a stopped node
+/// from one that is starting.
 @MainActor
 @Observable
 final class NodeMonitor {
-    private(set) var status: NodeStatus = .notInstalled
-    private(set) var build: String?
-    private(set) var serverURL: URL?
+    private(set) var snapshot = NodeSnapshot()
+    /// Called after a refresh that changed the snapshot.
+    @ObservationIgnored var onChange: (@MainActor (NodeSnapshot) -> Void)?
+    /// The panel is open: poll often and measure CPU and memory.
+    @ObservationIgnored var panelVisible = false {
+        didSet {
+            guard panelVisible != oldValue else { return }
+            if !panelVisible { sampler.reset() }
+            refreshSoon()
+        }
+    }
 
     let install: NodeInstall
-    private let launchd: Launchd
-    private var task: Task<Void, Never>?
+    @ObservationIgnored private let launchd: Launchd
+    @ObservationIgnored private let session: URLSession
+    @ObservationIgnored private var loop: Task<Void, Never>?
+    @ObservationIgnored private var sleeper: Task<Void, Never>?
+    @ObservationIgnored private var sampler = ResourceSampler()
+    @ObservationIgnored private var environmentCache: (modified: Date, values: [String: String])?
+    @ObservationIgnored private var ffmpegCache: (modified: Date, name: String?)?
 
     init(install: NodeInstall = NodeInstall(), launchd: Launchd = Launchd()) {
         self.install = install
         self.launchd = launchd
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.timeoutIntervalForRequest = 2
+        configuration.httpMaximumConnectionsPerHost = 1
+        configuration.waitsForConnectivity = false
+        session = URLSession(configuration: configuration)
     }
 
+    #if DEBUG
+    /// A monitor that shows `snapshot` and never polls, for previews.
+    convenience init(preview snapshot: NodeSnapshot) {
+        self.init()
+        self.snapshot = snapshot
+    }
+    #endif
+
     func start() {
-        guard task == nil else { return }
-        task = Task { [weak self] in
+        guard loop == nil else { return }
+        loop = Task { [weak self] in
             while !Task.isCancelled {
-                await self?.refresh()
-                try? await Task.sleep(for: .seconds(5))
+                guard let self else { return }
+                await self.refresh()
+                let (interval, tolerance) = self.nextInterval()
+                let sleeper = Task { _ = try? await Task.sleep(for: interval, tolerance: tolerance) }
+                self.sleeper = sleeper
+                await sleeper.value
             }
         }
     }
 
-    func stop() {
-        task?.cancel()
-        task = nil
+    /// Ends the current wait, so the next refresh runs now.
+    func refreshSoon() {
+        sleeper?.cancel()
     }
 
     func refresh() async {
         guard install.isInstalled else {
-            status = .notInstalled
-            build = nil
-            serverURL = nil
+            sampler.reset()
+            publish(NodeSnapshot())
             return
         }
-        let environment = install.environment()
-        serverURL = install.serverURL(in: environment)
-        guard await launchd.isRunning(NodeInstall.launchdLabel) else {
-            status = .stopped
-            return
-        }
-        guard let health = await Self.fetchHealth(port: install.port(in: environment)) else {
-            status = .notConnected
-            return
-        }
-        build = health.build?.display
-        if let pairing = health.pairing {
-            status = .waiting(pairing)
+        var next = NodeSnapshot()
+        let environment = environment()
+        next.server = install.serverURL(in: environment)
+        next.ffmpeg = ffmpegName()
+        if let health = await fetchHealth(port: install.port(in: environment)) {
+            next.status = health.nodeStatus
+            next.build = health.build?.display
+            next.jobs = health.jobs
+            next.scratchFree = health.scratchFree
         } else {
-            status = .running(activeJobs: health.activeJobs)
+            next.status = await launchd.isRunning(NodeInstall.launchdLabel) ? .notConnected : .stopped
         }
+        if panelVisible {
+            next.usage = sampler.sample(binary: install.binary.path)
+        }
+        publish(next)
     }
 
-    private static func fetchHealth(port: Int) async -> NodeHealth? {
+    private func publish(_ next: NodeSnapshot) {
+        guard next != snapshot else { return }
+        snapshot = next
+        onChange?(next)
+    }
+
+    private func nextInterval() -> (Duration, Duration) {
+        if panelVisible {
+            // A first CPU reading needs two samples; take the second soon.
+            if snapshot.usage != nil, snapshot.usage?.cpuPercent == nil {
+                return (.milliseconds(600), .milliseconds(100))
+            }
+            return (.seconds(2), .milliseconds(250))
+        }
+        if snapshot.jobs.total > 0 { return (.seconds(10), .seconds(2)) }
+        if snapshot.status.needsAttention { return (.seconds(15), .seconds(3)) }
+        return (.seconds(60), .seconds(15))
+    }
+
+    private func fetchHealth(port: Int) async -> NodeHealth? {
         guard let url = URL(string: "http://127.0.0.1:\(port)/api/v1/health") else { return nil }
-        var request = URLRequest(url: url, timeoutInterval: 2)
+        var request = URLRequest(url: url)
         request.cachePolicy = .reloadIgnoringLocalCacheData
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        guard let (data, response) = try? await session.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
         return try? JSONDecoder().decode(NodeHealth.self, from: data)
+    }
+
+    /// `node.env`, read again only when the file changes.
+    private func environment() -> [String: String] {
+        let modified = Self.modified(install.env)
+        if let cache = environmentCache, cache.modified == modified { return cache.values }
+        let values = install.environment()
+        environmentCache = (modified, values)
+        return values
+    }
+
+    /// The FFmpeg the node runs, looked up again only when its directory changes.
+    private func ffmpegName() -> String? {
+        let modified = Self.modified(install.directory)
+        if let cache = ffmpegCache, cache.modified == modified { return cache.name }
+        let name = install.ffmpegName()
+        ffmpegCache = (modified, name)
+        return name
+    }
+
+    private static func modified(_ url: URL) -> Date {
+        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+        return attributes?[.modificationDate] as? Date ?? .distantPast
     }
 }

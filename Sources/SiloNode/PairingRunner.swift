@@ -5,21 +5,55 @@ import Observation
 /// Pairs this Mac from Admin's pairing text: downloads the node binary the
 /// server serves for the pairing, checks it against the digest in the text,
 /// and runs its installer (`silo node install --pair … --json`), which does
-/// everything else. The installer's JSON progress lines become `progress`.
+/// everything else. The installer's JSON progress lines move `phase` through
+/// the steps.
 @MainActor
 @Observable
 final class PairingRunner {
+    /// The steps the setup window lists, in order.
+    enum Step: Int, CaseIterable, Comparable, Sendable {
+        case download, server, pair, install, confirm
+
+        var title: String {
+            switch self {
+            case .download: "Download the Silo node"
+            case .server: "Check the server"
+            case .pair: "Pair with the server"
+            case .install: "Install and start the node"
+            case .confirm: "Wait for the server to reach this Mac"
+            }
+        }
+
+        /// The step an installer progress line starts.
+        init?(installerStep: String) {
+            switch installerStep {
+            case "server": self = .server
+            case "redeem": self = .pair
+            case "install": self = .install
+            case "confirm": self = .confirm
+            default: return nil
+            }
+        }
+
+        static func < (lhs: Step, rhs: Step) -> Bool { lhs.rawValue < rhs.rawValue }
+    }
+
     enum Phase: Equatable {
         case idle
-        case running(String)
+        case running(Step)
         case succeeded(String)
         /// Installed, but the server has not enabled the node yet. It keeps
-        /// checking, and the menu shows when it is ready.
+        /// checking, and the menu bar shows when it is ready.
         case waiting(PairingWait)
-        case failed(String)
+        case failed(String, at: Step)
     }
 
     private(set) var phase: Phase = .idle
+    /// The installer's latest note for the running step, such as which
+    /// FFmpeg it set up.
+    private(set) var note: String?
+    /// The server being paired with, as the pairing text names it.
+    private(set) var server = ""
 
     var isRunning: Bool {
         if case .running = phase { return true }
@@ -33,16 +67,37 @@ final class PairingRunner {
         self.workDirectory = workDirectory
     }
 
+    #if DEBUG
+    /// A runner that shows `phase`, for previews.
+    static func preview(_ phase: Phase, server: String, note: String? = nil) -> PairingRunner {
+        let runner = PairingRunner()
+        runner.phase = phase
+        runner.server = server
+        runner.note = note
+        return runner
+    }
+    #endif
+
+    /// Back to the empty form, unless a pairing is running.
+    func reset() {
+        guard !isRunning else { return }
+        phase = .idle
+        note = nil
+    }
+
     func pair(_ pairing: PairingText) async {
-        phase = .running("Downloading the Silo node from \(pairing.core.host() ?? "the server")…")
+        server = pairing.core.host() ?? pairing.core.absoluteString
+        note = nil
+        var step = Step.download
+        phase = .running(step)
         do {
             let binary = try await download(pairing)
             // The installer copies the binary into the node's own directory;
             // a retry downloads it again.
             defer { try? FileManager.default.removeItem(at: binary) }
-            try await install(binary: binary, pairing: pairing)
+            try await install(binary: binary, pairing: pairing) { step = $0 }
         } catch {
-            phase = .failed(error.localizedDescription)
+            phase = .failed(error.localizedDescription, at: step)
         }
     }
 
@@ -57,17 +112,18 @@ final class PairingRunner {
             url = components.url ?? url
         }
         let (temporary, response) = try await URLSession.shared.download(from: url)
-        guard let http = response as? HTTPURLResponse else { throw PairingError.download("no answer") }
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        guard let http = response as? HTTPURLResponse else { throw PairingError.download("The server didn't answer.") }
         switch http.statusCode {
         case 200: break
         case 409: throw PairingError.download("The server is on another build now. Copy the pairing text again from Admin.")
         case 404: throw PairingError.download("This pairing has expired or was already used. Start Add a Mac again in Admin.")
         default: throw PairingError.download("The server answered \(http.statusCode).")
         }
-        let data = try Data(contentsOf: temporary, options: .mappedIfSafe)
-        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        note = "Checking the download…"
+        let digest = try await Task.detached(priority: .userInitiated) { try Self.sha256(of: temporary) }.value
         guard digest == pairing.sha256 else {
-            throw PairingError.download("The downloaded node does not match the one Admin named. Nothing was installed.")
+            throw PairingError.download("The downloaded node doesn't match the one Admin named. Nothing was installed.")
         }
         try FileManager.default.createDirectory(at: workDirectory, withIntermediateDirectories: true)
         let binary = workDirectory.appending(path: "silo")
@@ -77,8 +133,19 @@ final class PairingRunner {
         return binary
     }
 
-    private func install(binary: URL, pairing: PairingText) async throws {
-        phase = .running("Installing…")
+    /// SHA-256 of a file in 1 MB reads, so the check holds 1 MB, not the
+    /// whole binary, in memory.
+    nonisolated private static func sha256(of file: URL) throws -> String {
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty {
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func install(binary: URL, pairing: PairingText, reached: (Step) -> Void) async throws {
         let process = Process()
         process.executableURL = binary
         process.arguments = ["node", "install", "--pair", pairing.raw, "--json"]
@@ -88,17 +155,26 @@ final class PairingRunner {
         process.standardError = stderr
         process.standardInput = FileHandle.nullDevice
 
+        note = nil
         try process.run()
-        var last = ""
         var wait: PairingWait?
+        var finished: String?
         for try await line in stdout.fileHandleForReading.bytes.lines {
             guard let step = InstallerStep(line) else { continue }
-            if step.step == "unconfirmed" {
+            switch step.step {
+            case "unconfirmed":
                 wait = PairingWait(state: step.state ?? "", reason: step.reason)
-                continue
+            case "done":
+                finished = step.message
+            case "log":
+                note = step.message
+            default:
+                if let next = Step(installerStep: step.step) {
+                    reached(next)
+                    note = nil
+                    phase = .running(next)
+                }
             }
-            last = step.message
-            phase = step.step == "done" ? .succeeded(step.message) : .running(step.message)
         }
         process.waitUntilExit()
         // The installer exits with an error for a person at a terminal; the
@@ -107,12 +183,13 @@ final class PairingRunner {
             phase = .waiting(wait)
             return
         }
-        let errorText = String(decoding: stderr.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
         if process.terminationStatus != 0 {
-            throw PairingError.install(errorText.isEmpty ? last : errorText)
+            let errorText = String(decoding: stderr.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            throw PairingError.install(errorText.isEmpty ? "The installer stopped with status \(process.terminationStatus)." : errorText)
         }
-        if case .running = phase { phase = .succeeded(last) }
+        note = nil
+        phase = .succeeded(finished ?? "This Mac is now a Silo transcode node.")
     }
 }
 

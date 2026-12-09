@@ -39,6 +39,25 @@ struct NodeInstall: Sendable {
         environment["SILO_CORE_URL"].flatMap(URL.init(string:))
     }
 
+    /// The FFmpeg the node runs, for display: the first the node finds, in
+    /// its order on a Mac (silo-server `playback.ffmpegBinary`, then
+    /// `MacOSFFmpegPaths`): Silo FFmpeg beside the binary, Silo FFmpeg in
+    /// /opt, then Homebrew's ffmpeg-full.
+    func ffmpegName() -> String? {
+        let files = FileManager.default
+        let entries = (try? files.contentsOfDirectory(atPath: directory.path)) ?? []
+        if let bundled = entries.sorted().last(where: { $0.hasPrefix("ffmpeg-") }),
+           files.isExecutableFile(atPath: directory.appending(path: "\(bundled)/bin/ffmpeg").path) {
+            return "Silo FFmpeg \(bundled.dropFirst("ffmpeg-".count))"
+        }
+        if files.isExecutableFile(atPath: "/opt/silo-ffmpeg/bin/ffmpeg") { return "Silo FFmpeg" }
+        for path in ["/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg", "/usr/local/opt/ffmpeg-full/bin/ffmpeg"]
+        where files.isExecutableFile(atPath: path) {
+            return "Homebrew ffmpeg-full"
+        }
+        return nil
+    }
+
     /// Parses the `KEY=value` lines the Go installer writes (`renderNodeEnv`
     /// and `quoteNodeEnv` in silo-server): a value in double quotes with `\`
     /// escapes, or in single quotes, which escape nothing. Blank lines and `#`
