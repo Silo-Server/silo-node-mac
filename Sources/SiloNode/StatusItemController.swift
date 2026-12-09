@@ -11,6 +11,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     private let monitor: NodeMonitor
     private let openSetup: () -> Void
     private var shown: MenuBarIcon?
+    private var shownTitle: String?
 
     init(monitor: NodeMonitor, openSetup: @escaping () -> Void) {
         self.monitor = monitor
@@ -28,13 +29,20 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     }
 
     func update(_ snapshot: NodeSnapshot) {
+        guard let button = item.button else { return }
+        // States can share an icon (ready and draining, say) but not a
+        // description, so each is redrawn only when it changes.
         let icon = MenuBarIcon(snapshot)
-        guard icon != shown, let button = item.button else { return }
-        shown = icon
-        button.image = icon.image
-        button.title = icon.count > 0 ? "\(icon.count)" : ""
-        button.toolTip = "Silo Node: \(snapshot.title)"
-        button.setAccessibilityLabel("Silo Node, \(snapshot.title)")
+        if icon != shown {
+            shown = icon
+            button.image = icon.image
+            button.title = icon.count > 0 ? "\(icon.count)" : ""
+        }
+        if snapshot.title != shownTitle {
+            shownTitle = snapshot.title
+            button.toolTip = "Silo Node: \(snapshot.title)"
+            button.setAccessibilityLabel("Silo Node, \(snapshot.title)")
+        }
     }
 
     func showPanel() {
