@@ -37,6 +37,9 @@ final class PairingRunner {
         phase = .running("Downloading the Silo node from \(pairing.core.host() ?? "the server")…")
         do {
             let binary = try await download(pairing)
+            // The installer copies the binary into the node's own directory;
+            // a retry downloads it again.
+            defer { try? FileManager.default.removeItem(at: binary) }
             try await install(binary: binary, pairing: pairing)
         } catch {
             phase = .failed(error.localizedDescription)
