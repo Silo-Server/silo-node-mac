@@ -1,0 +1,57 @@
+# XcodeGen spec. Generate the project with `xcodegen generate` (scripts/build.sh does).
+name: SiloNode
+options:
+  bundleIdPrefix: org.siloserver
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "6.0"
+    ENABLE_HARDENED_RUNTIME: YES
+    # Local and CI builds sign ad hoc; the release script re-signs with Developer ID.
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: "-"
+    DEVELOPMENT_TEAM: ""
+targets:
+  SiloNode:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources/SiloNode
+    info:
+      path: Sources/SiloNode/Info.plist
+      properties:
+        CFBundleDisplayName: Silo Node
+        CFBundleName: Silo Node
+        LSUIElement: true
+        LSApplicationCategoryType: public.app-category.utilities
+        NSLocalNetworkUsageDescription: Silo Node connects to your Silo server on your local network.
+        # Silo servers on a LAN or Tailscale often answer plain HTTP, at an IP
+        # address or a tailnet name. The node download is proved by the digest
+        # in the pairing text, not by the connection, as with the Terminal
+        # command; the only other request is the node's health on 127.0.0.1.
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+    entitlements:
+      path: Sources/SiloNode/SiloNode.entitlements
+      properties: {}
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.siloserver.node
+        PRODUCT_NAME: Silo Node
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+  SiloNodeTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests/SiloNodeTests
+    dependencies:
+      - target: SiloNode
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        BUNDLE_LOADER: "$(TEST_HOST)"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Silo Node.app/Contents/MacOS/Silo Node"
