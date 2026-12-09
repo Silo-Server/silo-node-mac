@@ -16,7 +16,7 @@ struct PairingTextTests {
     }
 
     @Test func parsesTextFromAdmin() throws {
-        let text = encode(["core": "https://192.168.1.10:8090/silo", "id": "p123", "sha256": digest.uppercased(),
+        let text = encode(["core": "https://192.0.2.10:8090/silo", "id": "p123", "sha256": digest.uppercased(),
                            "spki": "n4bQ", "secret": "s3cret"])
         let pairing = try #require(PairingText("  \(text)\n"))
         #expect(pairing.sha256 == digest)
@@ -24,7 +24,7 @@ struct PairingTextTests {
         #expect(!pairing.isUnencrypted)
         #expect(pairing.raw == text)
         #expect(pairing.binaryURL.absoluteString
-            == "https://192.168.1.10:8090/silo/api/v2/node-pairings/p123/binary?sha256=\(digest)")
+            == "https://192.0.2.10:8090/silo/api/v2/node-pairings/p123/binary?sha256=\(digest)")
     }
 
     @Test func refusesIncompleteText() {

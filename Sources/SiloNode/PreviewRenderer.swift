@@ -98,7 +98,7 @@ enum PreviewRenderer {
 /// Made-up states for previews. Nothing here comes from a real server.
 @MainActor
 enum Samples {
-    static let server = URL(string: "http://192.168.1.20:8096")
+    static let server = URL(string: "http://192.0.2.20:8096")
 
     static func snapshot(_ status: NodeStatus, jobs: NodeJobs = NodeJobs(), usage: ResourceUsage? = nil) -> NodeSnapshot {
         NodeSnapshot(status: status, server: status == .notInstalled ? nil : server, build: status == .notInstalled ? nil : "8ecd5bb1",
@@ -141,7 +141,7 @@ enum Samples {
     ]
 
     static var pairingText: String {
-        let json = #"{"core":"http://192.168.1.20:8096","id":"5f2c0d1e9a7b4c3d8e6f1a2b3c4d5e6f","#
+        let json = #"{"core":"http://192.0.2.20:8096","id":"5f2c0d1e9a7b4c3d8e6f1a2b3c4d5e6f","#
             + #""sha256":"561091f2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c0d68","#
             + #""spki":"EkICrv/LBoN3omKWy/8Ewzoz8+JlnCoIlPpBzJSP578=","secret":"example-secret"}"#
         let encoded = Data(json.utf8).base64EncodedString()
@@ -150,7 +150,7 @@ enum Samples {
     }
 
     static var setups: [(String, PairingRunner, String)] {
-        let server = "192.168.1.20"
+        let server = "192.0.2.20"
         return [
             ("empty", PairingRunner.preview(.idle, server: server), ""),
             ("pasted", PairingRunner.preview(.idle, server: server), pairingText),
