@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import Silo_Node
 
@@ -18,6 +19,20 @@ struct InstallerStepTests {
         #expect(step?.step == "unconfirmed")
         #expect(step?.state == "failed")
         #expect(step?.reason == "unreachable")
+    }
+
+    /// An installer that writes more to stderr than a pipe holds must still
+    /// finish, and the failure message keeps only its last lines.
+    @Test func drainsLongErrorOutput() async throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", "head -c 300000 /dev/zero | tr '\\0' x >&2; printf '\\nsilo node: last line\\n' >&2"]
+        let stderr = Pipe()
+        process.standardError = stderr
+        try process.run()
+        let tail = await PairingRunner.readTail(of: stderr.fileHandleForReading, keeping: 8 << 10)
+        process.waitUntilExit()
+        #expect(tail == "silo node: last line")
     }
 }
 

@@ -157,6 +157,10 @@ final class PairingRunner {
 
         note = nil
         try process.run()
+        // Read stderr while the installer runs: an installer that writes more
+        // than the pipe holds would otherwise block, and the window with it.
+        let errorOutput = stderr.fileHandleForReading
+        let errorTail = Task.detached { await Self.readTail(of: errorOutput, keeping: 8 << 10) }
         var wait: PairingWait?
         var finished: String?
         for try await line in stdout.fileHandleForReading.bytes.lines {
@@ -184,12 +188,35 @@ final class PairingRunner {
             return
         }
         if process.terminationStatus != 0 {
-            let errorText = String(decoding: stderr.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let errorText = await errorTail.value
             throw PairingError.install(errorText.isEmpty ? "The installer stopped with status \(process.terminationStatus)." : errorText)
         }
         note = nil
         phase = .succeeded(finished ?? "This Mac is now a Silo transcode node.")
+    }
+
+    /// Everything a pipe carries until its writer closes it, read on a
+    /// background thread so the writer never waits on a full pipe. Only the
+    /// last `limit` bytes are kept; when it cuts, the text starts at a line.
+    nonisolated static func readTail(of handle: FileHandle, keeping limit: Int) async -> String {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                var tail = Data()
+                var cut = false
+                while let chunk = try? handle.read(upToCount: 16 << 10), !chunk.isEmpty {
+                    tail.append(chunk)
+                    if tail.count > limit {
+                        tail.removeFirst(tail.count - limit)
+                        cut = true
+                    }
+                }
+                if cut, let newline = tail.firstIndex(of: UInt8(ascii: "\n")) {
+                    tail.removeSubrange(...newline)
+                }
+                continuation.resume(returning: String(decoding: tail, as: UTF8.self)
+                    .trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+        }
     }
 }
 
