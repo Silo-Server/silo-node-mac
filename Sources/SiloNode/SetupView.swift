@@ -16,7 +16,10 @@ struct SetupView: View {
     var body: some View {
         Form {
             Section("Pairing") {
-                TextField("Paste the pairing text from Admin > Nodes > Add a Mac", text: $pairingText, axis: .vertical)
+                TextField("Pairing text", text: $pairingText,
+                          prompt: Text("Paste the pairing text from Admin > Nodes > Add a Mac"), axis: .vertical)
+                    .labelsHidden()
+                    .multilineTextAlignment(.leading)
                     .font(.body.monospaced())
                     .lineLimit(3...6)
                     .disabled(runner.isRunning)

@@ -29,6 +29,12 @@ targets:
         LSUIElement: true
         LSApplicationCategoryType: public.app-category.utilities
         NSLocalNetworkUsageDescription: Silo Node connects to your Silo server on your local network.
+        # Silo servers on a LAN or Tailscale often answer plain HTTP, at an IP
+        # address or a tailnet name. The node download is proved by the digest
+        # in the pairing text, not by the connection, as with the Terminal
+        # command; the only other request is the node's health on 127.0.0.1.
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
     entitlements:
       path: Sources/SiloNode/SiloNode.entitlements
       properties: {}
