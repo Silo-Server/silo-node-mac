@@ -34,6 +34,25 @@ struct InstallerStepTests {
         process.waitUntilExit()
         #expect(tail == "silo node: last line")
     }
+
+    /// The pairing text holds a one-time secret, so it reaches the installer
+    /// on stdin, never in its arguments, and stdin closes so it reads EOF.
+    @Test(.timeLimit(.minutes(1))) func sendsPairingTextOnStdin() async throws {
+        let text = "silo-pair:v1:c2VjcmV0"
+        #expect(PairingRunner.installerArguments == ["node", "install", "--pair", "-", "--json"])
+        // cat echoes stdin until EOF, so it finishes only once stdin closes.
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/cat")
+        let stdin = Pipe()
+        let stdout = Pipe()
+        process.standardInput = stdin
+        process.standardOutput = stdout
+        try process.run()
+        PairingRunner.send(text, to: stdin.fileHandleForWriting)
+        let echoed = await PairingRunner.readTail(of: stdout.fileHandleForReading, keeping: 8 << 10)
+        process.waitUntilExit()
+        #expect(echoed == text)
+    }
 }
 
 extension InstallerStep {

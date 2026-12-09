@@ -18,7 +18,9 @@ struct PairingText: Equatable, Sendable {
     let sha256: String
     let spki: String?
     let secret: String
-    /// The text as given, passed unchanged to `silo node install --pair`.
+    /// The text as given, written unchanged to the stdin of
+    /// `silo node install --pair -`. It holds the secret, so never put it in
+    /// arguments or logs.
     let raw: String
 
     private struct Payload: Decodable {

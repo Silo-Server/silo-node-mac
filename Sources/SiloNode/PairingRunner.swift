@@ -4,9 +4,9 @@ import Observation
 
 /// Pairs this Mac from Admin's pairing text: downloads the node binary the
 /// server serves for the pairing, checks it against the digest in the text,
-/// and runs its installer (`silo node install --pair … --json`), which does
-/// everything else. The installer's JSON progress lines move `phase` through
-/// the steps.
+/// and runs its installer (`silo node install --pair - --json`, the pairing
+/// text on stdin), which does everything else. The installer's JSON progress
+/// lines move `phase` through the steps.
 @MainActor
 @Observable
 final class PairingRunner {
@@ -145,18 +145,25 @@ final class PairingRunner {
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
+    /// The installer's arguments. The pairing text holds a one-time secret,
+    /// so it goes on stdin: any account on the Mac can read a process's
+    /// arguments and could redeem the pairing first.
+    nonisolated static let installerArguments = ["node", "install", "--pair", "-", "--json"]
+
     private func install(binary: URL, pairing: PairingText, reached: (Step) -> Void) async throws {
         let process = Process()
         process.executableURL = binary
-        process.arguments = ["node", "install", "--pair", pairing.raw, "--json"]
+        process.arguments = Self.installerArguments
+        let stdin = Pipe()
         let stdout = Pipe()
         let stderr = Pipe()
+        process.standardInput = stdin
         process.standardOutput = stdout
         process.standardError = stderr
-        process.standardInput = FileHandle.nullDevice
 
         note = nil
         try process.run()
+        Self.send(pairing.raw, to: stdin.fileHandleForWriting)
         // Read stderr while the installer runs: an installer that writes more
         // than the pipe holds would otherwise block, and the window with it.
         let errorOutput = stderr.fileHandleForReading
@@ -193,6 +200,19 @@ final class PairingRunner {
         }
         note = nil
         phase = .succeeded(finished ?? "This Mac is now a Silo transcode node.")
+    }
+
+    /// Writes `text` and a newline to a child's stdin on a background thread,
+    /// then closes it so the child reads EOF. A child that has already exited
+    /// fails the write with EPIPE instead of killing the app with SIGPIPE;
+    /// its exit status and stderr then say what went wrong.
+    nonisolated static func send(_ text: String, to input: FileHandle) {
+        let data = Data((text + "\n").utf8)
+        DispatchQueue.global(qos: .userInitiated).async {
+            _ = fcntl(input.fileDescriptor, F_SETNOSIGPIPE, 1)
+            try? input.write(contentsOf: data)
+            try? input.close()
+        }
     }
 
     /// Everything a pipe carries until its writer closes it, read on a
