@@ -13,6 +13,9 @@ final class PairingRunner {
         case idle
         case running(String)
         case succeeded(String)
+        /// Installed, but the server has not enabled the node yet. It keeps
+        /// checking, and the menu shows when it is ready.
+        case waiting(PairingWait)
         case failed(String)
     }
 
@@ -84,13 +87,23 @@ final class PairingRunner {
 
         try process.run()
         var last = ""
+        var wait: PairingWait?
         for try await line in stdout.fileHandleForReading.bytes.lines {
-            if let step = InstallerStep(line) {
-                last = step.message
-                phase = step.step == "done" ? .succeeded(step.message) : .running(step.message)
+            guard let step = InstallerStep(line) else { continue }
+            if step.step == "unconfirmed" {
+                wait = PairingWait(state: step.state ?? "", reason: step.reason)
+                continue
             }
+            last = step.message
+            phase = step.step == "done" ? .succeeded(step.message) : .running(step.message)
         }
         process.waitUntilExit()
+        // The installer exits with an error for a person at a terminal; the
+        // install itself worked, so this is a wait, not a failure.
+        if let wait {
+            phase = .waiting(wait)
+            return
+        }
         let errorText = String(decoding: stderr.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if process.terminationStatus != 0 {
@@ -104,6 +117,9 @@ final class PairingRunner {
 struct InstallerStep: Decodable, Equatable {
     let step: String
     let message: String
+    /// The pairing state and failure code on the `unconfirmed` step.
+    var state: String?
+    var reason: String?
 
     init?(_ line: String) {
         guard let data = line.data(using: .utf8),
@@ -119,7 +135,9 @@ enum PairingError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .download(let message), .install(let message):
-            message.replacingOccurrences(of: "silo node: ", with: "")
+            // The installer's errors are Go errors: lowercase, for a terminal.
+            let text = message.replacingOccurrences(of: "silo node: ", with: "")
+            return text.prefix(1).uppercased() + text.dropFirst()
         }
     }
 }

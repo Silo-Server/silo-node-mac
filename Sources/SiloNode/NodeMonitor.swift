@@ -10,6 +10,9 @@ enum NodeStatus: Equatable, Sendable {
     /// Running, but its health route does not answer yet. The node opens its
     /// port only once the server accepted its key.
     case notConnected
+    /// Paired, but the server has not enabled the node yet (or the pairing
+    /// ended before it did).
+    case waiting(PairingWait)
     /// Answering health; `activeJobs` streams and other jobs in progress.
     case running(activeJobs: Int)
 
@@ -18,6 +21,7 @@ enum NodeStatus: Equatable, Sendable {
         case .notInstalled: "display.trianglebadge.exclamationmark"
         case .stopped: "pause.circle"
         case .notConnected: "exclamationmark.circle"
+        case .waiting: "hourglass"
         case .running(let jobs): jobs > 0 ? "film.stack.fill" : "checkmark.circle"
         }
     }
@@ -27,6 +31,7 @@ enum NodeStatus: Equatable, Sendable {
         case .notInstalled: "Not set up"
         case .stopped: "Stopped"
         case .notConnected: "Not connected to the server"
+        case .waiting(let wait): wait.isClosed ? "Pairing ended" : "Waiting for the server to enable this Mac"
         case .running(0): "Ready"
         case .running(1): "Converting 1 video"
         case .running(let jobs): "Converting \(jobs) videos"
@@ -43,11 +48,14 @@ struct NodeHealth: Decodable, Sendable {
     let status: String
     let activeJobs: Int
     let build: Build?
+    /// Present while the server has not enabled a paired node.
+    let pairing: PairingWait?
 
     enum CodingKeys: String, CodingKey {
         case status
         case activeJobs = "active_jobs"
         case build
+        case pairing
     }
 }
 
@@ -102,7 +110,11 @@ final class NodeMonitor {
             return
         }
         build = health.build?.display
-        status = .running(activeJobs: health.activeJobs)
+        if let pairing = health.pairing {
+            status = .waiting(pairing)
+        } else {
+            status = .running(activeJobs: health.activeJobs)
+        }
     }
 
     private static func fetchHealth(port: Int) async -> NodeHealth? {

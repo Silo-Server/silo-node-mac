@@ -28,6 +28,9 @@ struct NodeMenu: View {
 
     var body: some View {
         Text(monitor.status.title)
+        if case let .waiting(wait) = monitor.status {
+            Text(wait.explanation)
+        }
         if let build = monitor.build {
             Text("Build \(build)")
         }
@@ -38,6 +41,10 @@ struct NodeMenu: View {
         if monitor.status == .notInstalled {
             Button("Set Up…") { openSetup() }
         } else {
+            if case .waiting = monitor.status {
+                // A new pairing from Admin replaces one that never finished.
+                Button("Set Up Again…") { openSetup() }
+            }
             if let admin = monitor.serverURL?.appending(path: "admin/nodes") {
                 Button("Open Nodes in Silo") { NSWorkspace.shared.open(admin) }
             }

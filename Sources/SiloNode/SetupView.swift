@@ -41,6 +41,19 @@ struct SetupView: View {
                         }
                     case .succeeded(let message):
                         Label(message, systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                    case .waiting(let wait):
+                        Label {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Silo Node is installed, but the server hasn't enabled it yet.")
+                                Text(wait.explanation).foregroundStyle(.secondary)
+                                if !wait.isClosed {
+                                    Text("The server keeps checking for the next hour, and the menu bar shows when the node is ready.")
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        } icon: {
+                            Image(systemName: "hourglass").foregroundStyle(.orange)
+                        }
                     case .failed(let message):
                         Label(message, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                     case .idle:
