@@ -7,8 +7,8 @@ machine) can convert video with the Mac's VideoToolbox hardware.
 The app is a thin shell. The node itself is the `silo` binary from the Silo server the Mac pairs
 with, installed and updated by that binary's own installer (`silo node install`), so it always
 matches the server's build. Before running a downloaded node binary, the app checks both the
-SHA-256 from Admin's pairing text and Silo's Apple Developer ID code signature (`org.siloserver.silo`,
-Team ID `298TA5KFL8`, hardened runtime). Afterwards the app shows what the node is doing, and
+SHA-256 from Admin's pairing text and Silo's Apple Developer ID code signature
+(`org.siloserver.node.agent`, Team ID `298TA5KFL8`, hardened runtime). Afterwards the app shows what the node is doing, and
 restarts or removes it. Quitting the app leaves the node running.
 
 The app is built to cost next to nothing while nobody looks at it: the panel and the setup window

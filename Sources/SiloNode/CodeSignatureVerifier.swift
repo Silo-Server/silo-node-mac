@@ -7,8 +7,9 @@ struct CodeSignatureVerifier: Sendable {
     /// Silo Media L.L.C.'s Apple Developer Team ID.
     static let siloTeamID = "298TA5KFL8"
     /// The code signature identifier the server's release build gives
-    /// `silo-darwin-arm64` (separate from this app's `org.siloserver.node`).
-    static let siloNodeIdentifier = "org.siloserver.silo"
+    /// `silo-darwin-arm64` (distinct from the Mac App Store client
+    /// `org.siloserver.silo` and this menu bar app's `org.siloserver.node`).
+    static let siloNodeIdentifier = "org.siloserver.node.agent"
 
     /// Requires an Apple Developer ID Application signature
     /// (`1.2.840.113635.100.6.1.13`), Developer ID CA (`1.2.840.113635.100.6.2.6`),

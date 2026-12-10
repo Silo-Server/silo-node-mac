@@ -43,31 +43,31 @@ skip_notarize=0
 while (($# > 0)); do
   case "$1" in
     --version)
-      version="$2"
+      version="${2:?--version needs a value}"
       shift 2
       ;;
     --build-number)
-      build_number="$2"
+      build_number="${2:?--build-number needs a value}"
       shift 2
       ;;
     --out-dir)
-      out_dir="$2"
+      out_dir="${2:?--out-dir needs a value}"
       shift 2
       ;;
     --identity)
-      identity="$2"
+      identity="${2:?--identity needs a value}"
       shift 2
       ;;
     --team-id)
-      team_id="$2"
+      team_id="${2:?--team-id needs a value}"
       shift 2
       ;;
     --keychain)
-      keychain="$2"
+      keychain="${2:?--keychain needs a value}"
       shift 2
       ;;
     --keychain-profile)
-      keychain_profile="$2"
+      keychain_profile="${2:?--keychain-profile needs a value}"
       shift 2
       ;;
     --skip-notarize)
@@ -244,7 +244,7 @@ if ((skip_notarize == 0)); then
 
   result_json="${tmp_dir}/notary-result.json"
   notary_rc=0
-  xcrun notarytool submit "$dmg_path" "${notary_auth[@]}" --wait --output-format json > "$result_json" || notary_rc=$?
+  xcrun notarytool submit "$dmg_path" "${notary_auth[@]}" --wait --timeout 20m --output-format json > "$result_json" || notary_rc=$?
 
   status=""
   submission_id=""
@@ -263,6 +263,9 @@ except Exception:
   echo "Notarization submission ${submission_id:-unknown}: ${status:-exit ${notary_rc}}"
 
   if ((notary_rc != 0)) || [[ "$status" != "Accepted" ]]; then
+    if [[ -s "$result_json" ]]; then
+      cat "$result_json" >&2
+    fi
     if [[ -n "$submission_id" ]]; then
       xcrun notarytool log "$submission_id" "${notary_auth[@]}" >&2 || true
     fi
