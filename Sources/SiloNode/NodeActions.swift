@@ -12,7 +12,7 @@ struct PanelActions {
     var restart: () -> Void = {}
     var start: () -> Void = {}
     var remove: () -> Void = {}
-    var setOpenAtLogin: (Bool) -> Void = { _ in }
+    var setOpenAtLogin: (Bool) -> Bool = { $0 }
     var quit: () -> Void = {}
 }
 
@@ -44,6 +44,7 @@ enum NodeActions {
     /// Restarts the node, after asking when it is converting video: a restart
     /// ends those streams.
     static func restart(_ monitor: NodeMonitor) async {
+        guard !monitor.isRemoving else { return }
         let jobs = monitor.snapshot.jobs.total
         if jobs > 0 {
             let alert = NSAlert()
@@ -64,6 +65,7 @@ enum NodeActions {
     }
 
     static func start(_ monitor: NodeMonitor) async {
+        guard !monitor.isRemoving else { return }
         _ = await Launchd().start(NodeInstall.launchdLabel, plist: monitor.install.plist)
         await monitor.refresh()
     }
@@ -71,6 +73,7 @@ enum NodeActions {
     /// Removes the node from this Mac with `silo node uninstall`, after
     /// asking. The server keeps its row; Admin > Nodes deletes it.
     static func remove(_ monitor: NodeMonitor) async {
+        guard !monitor.isRemoving else { return }
         let alert = NSAlert()
         alert.messageText = "Remove the Silo node from this Mac?"
         var text = "The node stops and its files are removed. Silo stops sending video to this Mac."
@@ -81,6 +84,8 @@ enum NodeActions {
         alert.addButton(withTitle: "Cancel")
         NSApplication.shared.activate()
         guard alert.runModal() == .alertFirstButtonReturn else { return }
+        monitor.isRemoving = true
+        defer { monitor.isRemoving = false }
         let output = await ProcessRunner.run(monitor.install.binary.path, ["node", "uninstall"])
         await monitor.refresh()
         if output?.status != 0 {
@@ -88,6 +93,7 @@ enum NodeActions {
             failure.messageText = "The node could not be removed"
             let detail = output?.stderr.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             failure.informativeText = detail.isEmpty ? "Run \"silo node uninstall\" in Terminal to see why." : detail
+            NSApplication.shared.activate()
             failure.runModal()
         }
     }
@@ -99,10 +105,24 @@ enum NodeActions {
 enum LoginItem {
     static var isEnabled: Bool { SMAppService.mainApp.status == .enabled }
 
-    static func set(_ enabled: Bool) {
+    /// Updates login item registration and returns the resulting enabled state
+    /// so the UI toggle stays in sync on failure or pending approval.
+    @discardableResult
+    static func set(_ enabled: Bool) -> Bool {
         do {
             if enabled {
                 try SMAppService.mainApp.register()
+                if SMAppService.mainApp.status == .requiresApproval {
+                    let alert = NSAlert()
+                    alert.messageText = "Allow Silo Node in Login Items"
+                    alert.informativeText = "macOS needs your approval before Silo Node can open at login. Turn it on in System Settings › General › Login Items & Extensions."
+                    alert.addButton(withTitle: "Open Login Items")
+                    alert.addButton(withTitle: "OK")
+                    NSApplication.shared.activate()
+                    if alert.runModal() == .alertFirstButtonReturn {
+                        SMAppService.openSystemSettingsLoginItems()
+                    }
+                }
             } else {
                 try SMAppService.mainApp.unregister()
             }
@@ -110,7 +130,9 @@ enum LoginItem {
             let alert = NSAlert()
             alert.messageText = enabled ? "Silo Node could not be added to Login Items" : "Silo Node could not be removed from Login Items"
             alert.informativeText = error.localizedDescription
+            NSApplication.shared.activate()
             alert.runModal()
         }
+        return isEnabled
     }
 }

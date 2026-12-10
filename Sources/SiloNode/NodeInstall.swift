@@ -46,7 +46,8 @@ struct NodeInstall: Sendable {
     func ffmpegName() -> String? {
         let files = FileManager.default
         let entries = (try? files.contentsOfDirectory(atPath: directory.path)) ?? []
-        if let bundled = entries.sorted().last(where: { $0.hasPrefix("ffmpeg-") }),
+        let sorted = entries.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        if let bundled = sorted.last(where: { $0.hasPrefix("ffmpeg-") }),
            files.isExecutableFile(atPath: directory.appending(path: "\(bundled)/bin/ffmpeg").path) {
             return "Silo FFmpeg \(bundled.dropFirst("ffmpeg-".count))"
         }

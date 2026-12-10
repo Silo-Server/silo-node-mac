@@ -1,0 +1,233 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Semantic version without leading v (e.g. 0.1.0 or 0.1.0-rc.1)
+        required: true
+        type: string
+      build_number:
+        description: Optional positive integer CFBundleVersion (defaults to workflow run number)
+        required: false
+        type: string
+      prerelease:
+        description: Mark this GitHub release as a prerelease
+        required: true
+        default: false
+        type: boolean
+      draft:
+        description: Create as a draft GitHub release for review before publishing
+        required: true
+        default: true
+        type: boolean
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build, sign, and notarize DMG
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    timeout-minutes: 30
+    environment: apple-signing
+    permissions:
+      contents: read
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+    outputs:
+      version: ${{ steps.validate.outputs.version }}
+      build_number: ${{ steps.validate.outputs.build_number }}
+      dmg_name: ${{ steps.package.outputs.dmg_name }}
+    steps:
+      - name: Validate release inputs
+        id: validate
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_BUILD_NUMBER: ${{ inputs.build_number }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          version="${INPUT_VERSION#v}"
+          if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid version '${INPUT_VERSION}'. Expected X.Y.Z or X.Y.Z-prerelease."
+            exit 1
+          fi
+          if [[ "$version" == *-* && "$INPUT_PRERELEASE" != "true" ]]; then
+            echo "::error::A version with a prerelease suffix must be marked as a prerelease."
+            exit 1
+          fi
+          build_number="${INPUT_BUILD_NUMBER:-${GITHUB_RUN_NUMBER}}"
+          if [[ ! "$build_number" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Invalid build_number '${build_number}'. Expected a positive integer."
+            exit 1
+          fi
+          {
+            echo "version=${version}"
+            echo "build_number=${build_number}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Run unit tests
+        run: scripts/test.sh
+
+      - name: Set up ephemeral signing keychain and credentials
+        shell: bash
+        env:
+          TEAM_ID: ${{ secrets.TEAM_ID }}
+          DEVELOPER_ID_CERTIFICATE_P12_BASE64: ${{ secrets.DEVELOPER_ID_CERTIFICATE_P12_BASE64 }}
+          DEVELOPER_ID_CERTIFICATE_PASSWORD: ${{ secrets.DEVELOPER_ID_CERTIFICATE_PASSWORD }}
+          APP_STORE_CONNECT_API_KEY_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_KEY_ID }}
+          APP_STORE_CONNECT_API_KEY_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ISSUER_ID }}
+          APP_STORE_CONNECT_API_KEY_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY_KEY }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for var in TEAM_ID DEVELOPER_ID_CERTIFICATE_P12_BASE64 DEVELOPER_ID_CERTIFICATE_PASSWORD \
+                     APP_STORE_CONNECT_API_KEY_KEY_ID APP_STORE_CONNECT_API_KEY_ISSUER_ID APP_STORE_CONNECT_API_KEY_KEY; do
+            if [[ -z "${!var}" ]]; then
+              missing+=("$var")
+            fi
+          done
+          if ((${#missing[@]} > 0)); then
+            echo "::error::Missing required apple-signing environment secrets: ${missing[*]}"
+            exit 1
+          fi
+
+          umask 077
+          keychain_path="${RUNNER_TEMP}/apple-signing.keychain-db"
+          keychain_password="$(openssl rand -base64 32)"
+          printf '::add-mask::%s\n' "$keychain_password"
+
+          p12_path="${RUNNER_TEMP}/developer-id.p12"
+          asc_key_path="${RUNNER_TEMP}/asc-key.p8"
+          printf '%s' "$DEVELOPER_ID_CERTIFICATE_P12_BASE64" | tr -d '[:space:]' | base64 --decode > "$p12_path"
+          printf '%s' "$APP_STORE_CONNECT_API_KEY_KEY" | tr -d '[:space:]' | base64 --decode > "$asc_key_path"
+
+          security create-keychain -p "$keychain_password" "$keychain_path"
+          security set-keychain-settings -lut 21600 "$keychain_path"
+          security unlock-keychain -p "$keychain_password" "$keychain_path"
+          security import "$p12_path" \
+            -P "$DEVELOPER_ID_CERTIFICATE_PASSWORD" \
+            -A -t cert -f pkcs12 \
+            -k "$keychain_path"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain_path"
+
+          existing_keychains=()
+          while IFS= read -r line; do
+            cleaned="${line#*\"}"
+            cleaned="${cleaned%\"*}"
+            if [[ -n "$cleaned" ]]; then
+              existing_keychains+=("$cleaned")
+            fi
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$keychain_path" "${existing_keychains[@]}"
+          rm -f "$p12_path"
+
+          {
+            echo "SIGNING_KEYCHAIN=${keychain_path}"
+            echo "APP_STORE_CONNECT_API_KEY_PATH=${asc_key_path}"
+          } >> "$GITHUB_ENV"
+
+      - name: Sign, package DMG, notarize, and staple
+        id: package
+        shell: bash
+        env:
+          VERSION: ${{ steps.validate.outputs.version }}
+          BUILD_NUMBER: ${{ steps.validate.outputs.build_number }}
+          TEAM_ID: ${{ secrets.TEAM_ID }}
+          APP_STORE_CONNECT_API_KEY_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_KEY_ID }}
+          APP_STORE_CONNECT_API_KEY_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          scripts/release.sh \
+            --version "$VERSION" \
+            --build-number "$BUILD_NUMBER" \
+            --team-id "$TEAM_ID" \
+            --keychain "$SIGNING_KEYCHAIN" \
+            --out-dir dist
+          echo "dmg_name=Silo-Node-${VERSION}-arm64.dmg" >> "$GITHUB_OUTPUT"
+
+      - name: Upload signed DMG artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-dmg-${{ steps.validate.outputs.version }}
+          path: |
+            dist/${{ steps.package.outputs.dmg_name }}
+            dist/${{ steps.package.outputs.dmg_name }}.sha256
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Clean up signing keychain and credentials
+        if: always()
+        shell: bash
+        run: |
+          rm -f "${RUNNER_TEMP}/developer-id.p12" "${RUNNER_TEMP}/asc-key.p8"
+          if [[ -n "${SIGNING_KEYCHAIN:-}" && -f "${SIGNING_KEYCHAIN}" ]]; then
+            security delete-keychain "${SIGNING_KEYCHAIN}" || rm -f "${SIGNING_KEYCHAIN}"
+          fi
+
+  publish:
+    name: Create GitHub release
+    needs: [build]
+    if: "!cancelled() && needs.build.result == 'success'"
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download signed DMG artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-dmg-${{ needs.build.outputs.version }}
+          path: dist
+
+      - name: Verify checksum and publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+          DMG_NAME: ${{ needs.build.outputs.dmg_name }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          DRAFT: ${{ inputs.draft }}
+        run: |
+          set -euo pipefail
+          (
+            cd dist
+            sha256sum -c "${DMG_NAME}.sha256"
+          )
+
+          tag="v${VERSION}"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Release ${tag} already exists."
+            exit 1
+          fi
+
+          args=(
+            --repo "$GITHUB_REPOSITORY"
+            --target "$GITHUB_SHA"
+            --title "Silo Node ${tag}"
+            --generate-notes
+          )
+          if [[ "$DRAFT" == "true" ]]; then
+            args+=(--draft)
+          fi
+          if [[ "$PRERELEASE" == "true" ]]; then
+            args+=(--prerelease)
+          fi
+
+          gh release create "$tag" "${args[@]}" \
+            "dist/${DMG_NAME}" \
+            "dist/${DMG_NAME}.sha256"

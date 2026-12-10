@@ -77,7 +77,7 @@ private struct LiveStatusPanel: View {
     let actions: PanelActions
 
     var body: some View {
-        StatusPanel(snapshot: monitor.snapshot, actions: actions, openAtLogin: LoginItem.isEnabled)
+        StatusPanel(snapshot: monitor.snapshot, actions: actions, openAtLogin: LoginItem.isEnabled, isRemoving: monitor.isRemoving)
     }
 }
 
