@@ -36,7 +36,7 @@ enum NodeActions {
             restart: { closePanel(); Task { await restart(monitor) } },
             start: { Task { await start(monitor) } },
             remove: { closePanel(); Task { await remove(monitor) } },
-            setOpenAtLogin: { LoginItem.set($0) },
+            setOpenAtLogin: { LoginItem.set($0, closePanel: closePanel) },
             quit: { NSApplication.shared.terminate(nil) }
         )
     }
@@ -106,33 +106,56 @@ enum LoginItem {
     static var isEnabled: Bool { SMAppService.mainApp.status == .enabled }
 
     /// Updates login item registration and returns the resulting enabled state
-    /// so the UI toggle stays in sync on failure or pending approval.
+    /// so the UI toggle stays in sync on failure or pending approval. Alerts are
+    /// shown after closing the popover so a modal never runs under a transient
+    /// popover's binding setter.
     @discardableResult
-    static func set(_ enabled: Bool) -> Bool {
+    static func set(_ enabled: Bool, closePanel: @escaping () -> Void = {}) -> Bool {
+        var alertTitle: String?
+        var alertMessage: String?
+        var offerOpenLoginItems = false
+
         do {
             if enabled {
                 try SMAppService.mainApp.register()
                 if SMAppService.mainApp.status == .requiresApproval {
-                    let alert = NSAlert()
-                    alert.messageText = "Allow Silo Node in Login Items"
-                    alert.informativeText = "macOS needs your approval before Silo Node can open at login. Turn it on in System Settings › General › Login Items & Extensions."
-                    alert.addButton(withTitle: "Open Login Items")
-                    alert.addButton(withTitle: "OK")
-                    NSApplication.shared.activate()
-                    if alert.runModal() == .alertFirstButtonReturn {
-                        SMAppService.openSystemSettingsLoginItems()
-                    }
+                    alertTitle = "Allow Silo Node in Login Items"
+                    alertMessage = "macOS needs your approval before Silo Node can open at login. Turn it on in System Settings › General › Login Items & Extensions."
+                    offerOpenLoginItems = true
                 }
             } else {
                 try SMAppService.mainApp.unregister()
             }
         } catch {
-            let alert = NSAlert()
-            alert.messageText = enabled ? "Silo Node could not be added to Login Items" : "Silo Node could not be removed from Login Items"
-            alert.informativeText = error.localizedDescription
-            NSApplication.shared.activate()
-            alert.runModal()
+            // SMAppService.register() throws kSMErrorLaunchDeniedByUser or
+            // kSMErrorAlreadyRegistered when approval is still required.
+            if enabled, SMAppService.mainApp.status == .requiresApproval {
+                alertTitle = "Allow Silo Node in Login Items"
+                alertMessage = "macOS needs your approval before Silo Node can open at login. Turn it on in System Settings › General › Login Items & Extensions."
+                offerOpenLoginItems = true
+            } else {
+                alertTitle = enabled ? "Silo Node could not be added to Login Items" : "Silo Node could not be removed from Login Items"
+                alertMessage = error.localizedDescription
+            }
         }
+
+        if let alertTitle, let alertMessage {
+            closePanel()
+            Task { @MainActor in
+                let alert = NSAlert()
+                alert.messageText = alertTitle
+                alert.informativeText = alertMessage
+                if offerOpenLoginItems {
+                    alert.addButton(withTitle: "Open Login Items")
+                    alert.addButton(withTitle: "OK")
+                }
+                NSApplication.shared.activate()
+                if alert.runModal() == .alertFirstButtonReturn, offerOpenLoginItems {
+                    SMAppService.openSystemSettingsLoginItems()
+                }
+            }
+        }
+
         return isEnabled
     }
 }

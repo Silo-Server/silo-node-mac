@@ -87,4 +87,43 @@ struct CodeSignatureVerifierTests {
             Issue.record("expected .untrusted, got \(String(describing: error))")
         }
     }
+
+    @Test func rejectsIdentifierMismatchOnValidSignature() {
+        let verifier = CodeSignatureVerifier(
+            requirement: #"anchor apple and identifier "com.apple.wrong""#,
+            requireHardenedRuntime: false
+        )
+        let error = #expect(throws: CodeSignatureVerifier.Failure.self) {
+            try verifier.verify(binary: URL(fileURLWithPath: "/bin/ls"))
+        }
+        if case .untrusted = error {
+            // Expected: valid Apple signature with the wrong identifier fails.
+        } else {
+            Issue.record("expected .untrusted, got \(String(describing: error))")
+        }
+    }
+
+    @Test func rejectsBinaryWithoutHardenedRuntime() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appending(path: "silo-runtime-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let copy = tempDir.appending(path: "silo")
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: "/bin/ls"), to: copy)
+
+        let sign = Process()
+        sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        sign.arguments = ["--force", "--sign", "-", "--identifier", CodeSignatureVerifier.siloNodeIdentifier, copy.path]
+        try sign.run()
+        sign.waitUntilExit()
+        #expect(sign.terminationStatus == 0)
+
+        let verifier = CodeSignatureVerifier(
+            requirement: #"identifier "\#(CodeSignatureVerifier.siloNodeIdentifier)""#,
+            requireHardenedRuntime: true
+        )
+        #expect(throws: CodeSignatureVerifier.Failure.missingHardenedRuntime) {
+            try verifier.verify(binary: copy)
+        }
+    }
 }

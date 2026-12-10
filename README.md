@@ -21,8 +21,9 @@ when the node does not answer.
 
 - A Mac with Apple silicon running **macOS 15 (Sequoia)** or later (matches the bundled Silo FFmpeg
   macOS build).
-- A Silo Server build with **Admin › Nodes › Add a Mac** and a Developer ID signed darwin node
-  binary.
+- An official Silo Server release image with **Admin › Nodes › Add a Mac** and a Developer ID signed
+  darwin node binary. Servers built from source or forks sign the darwin node ad hoc; pair those
+  from Terminal using the command shown in **Add a Mac** (which verifies the binary by SHA-256).
 
 ## Build
 
@@ -49,6 +50,8 @@ Releases are built for Apple silicon (`arm64`), signed with Silo's Developer ID 
 certificate, packaged into a signed and notarized DMG (`Silo-Node-<version>-arm64.dmg` + `.sha256`),
 and published on GitHub Releases outside the App Store.
 
+- Before publishing a first release, confirm that a published `silo-server` image carrying the
+  Developer ID signed `silo-darwin-arm64` binary has shipped.
 - Local release build: `scripts/release.sh --version 0.1.0 --keychain-profile <notary-profile>`
 - CI release workflow: **Actions › Release** (`.github/workflows/release.yml`), triggered manually
   on `main` using the protected `apple-signing` environment (`TEAM_ID`,

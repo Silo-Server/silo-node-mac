@@ -40,7 +40,7 @@ struct CodeSignatureVerifier: Sendable {
             case .invalidRequirement:
                 "The code signature check could not be configured. Nothing was installed."
             case .untrusted:
-                "The downloaded node isn't signed with Silo's Developer ID. Nothing was installed. Update the Silo server to a signed release build and try again."
+                "The downloaded node isn't signed with Silo's Developer ID. Nothing was installed. Update your Silo server to an official signed release, or pair from Terminal if you built the server from source."
             case .missingHardenedRuntime:
                 "The downloaded node isn't signed with hardened runtime enabled. Nothing was installed."
             }

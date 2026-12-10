@@ -121,6 +121,9 @@ if [[ -z "$identity" ]]; then
   fi
 fi
 
+mkdir -p "$out_dir"
+out_dir="$(cd "$out_dir" && pwd)"
+
 tmp_dir="$(mktemp -d)"
 trap 'rm -rf "$tmp_dir"' EXIT
 
@@ -202,7 +205,6 @@ fi
 
 ln -s /Applications "${stage_dir}/Applications"
 
-mkdir -p "$out_dir"
 dmg_name="Silo-Node-${version}-arm64.dmg"
 dmg_path="${out_dir}/${dmg_name}"
 rm -f "$dmg_path" "${dmg_path}.sha256"
@@ -241,17 +243,30 @@ if ((skip_notarize == 0)); then
   fi
 
   result_json="${tmp_dir}/notary-result.json"
-  xcrun notarytool submit "$dmg_path" "${notary_auth[@]}" --wait --output-format json > "$result_json"
+  notary_rc=0
+  xcrun notarytool submit "$dmg_path" "${notary_auth[@]}" --wait --output-format json > "$result_json" || notary_rc=$?
 
-  status="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("status", ""))' "$result_json")"
-  submission_id="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("id", ""))' "$result_json")"
-  echo "Notarization submission ${submission_id}: ${status}"
+  status=""
+  submission_id=""
+  if [[ -s "$result_json" ]]; then
+    status="$(python3 -c 'import json, sys
+try:
+    print(json.load(open(sys.argv[1])).get("status", ""))
+except Exception:
+    pass' "$result_json")"
+    submission_id="$(python3 -c 'import json, sys
+try:
+    print(json.load(open(sys.argv[1])).get("id", ""))
+except Exception:
+    pass' "$result_json")"
+  fi
+  echo "Notarization submission ${submission_id:-unknown}: ${status:-exit ${notary_rc}}"
 
-  if [[ "$status" != "Accepted" ]]; then
+  if ((notary_rc != 0)) || [[ "$status" != "Accepted" ]]; then
     if [[ -n "$submission_id" ]]; then
       xcrun notarytool log "$submission_id" "${notary_auth[@]}" >&2 || true
     fi
-    echo "Notarization failed with status: ${status}" >&2
+    echo "Notarization failed (exit ${notary_rc}, status: ${status:-unknown})." >&2
     exit 1
   fi
 
