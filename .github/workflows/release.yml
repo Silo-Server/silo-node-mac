@@ -34,7 +34,7 @@ jobs:
     name: Build, sign, and notarize DMG
     if: github.ref == 'refs/heads/main'
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 50
     environment: apple-signing
     permissions:
       contents: read
