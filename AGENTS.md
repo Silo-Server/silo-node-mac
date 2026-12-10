@@ -1,6 +1,6 @@
 # Silo Node for macOS
 
-Menu bar app (SwiftUI, macOS 14+) that runs a Silo transcode node on a Mac. See README.md.
+Menu bar app (SwiftUI, macOS 15+, Apple silicon) that runs a Silo transcode node on a Mac. See README.md.
 
 - The node logic lives in silo-server (`internal/nodeinstall`, `internal/transcodenode`). The app
   drives the `silo` binary and reads the node's local files and health answer; it never

@@ -6,6 +6,8 @@ struct StatusPanel: View {
     let snapshot: NodeSnapshot
     let actions: PanelActions
     @State var openAtLogin: Bool
+    var isRemoving = false
+    var appVersion: String? = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -17,7 +19,13 @@ struct StatusPanel: View {
                 setupPrompt
             } else {
                 VStack(alignment: .leading, spacing: 14) {
-                    if let callout = snapshot.callout(actions) {
+                    if isRemoving {
+                        CalloutView(callout: Callout(
+                            tone: .blue,
+                            symbol: "trash.circle.fill",
+                            text: "Removing the Silo node… Waiting for any active streams to finish before stopping."
+                        ))
+                    } else if let callout = snapshot.callout(actions) {
                         CalloutView(callout: callout)
                     }
                     if snapshot.status == .running || snapshot.status == .draining {
@@ -98,19 +106,19 @@ struct StatusPanel: View {
                     MenuRow(title: "Open Nodes in Silo", symbol: "arrow.up.forward.app", action: actions.openAdmin)
                 }
                 MenuRow(title: "Show Node Log", symbol: "doc.text.magnifyingglass", action: actions.showLog)
-                MenuRow(title: "Restart Node", symbol: "arrow.clockwise", action: actions.restart)
-                MenuRow(title: "Remove Node from This Mac…", symbol: "trash", action: actions.remove)
+                MenuRow(title: "Restart Node", symbol: "arrow.clockwise", disabled: isRemoving, action: actions.restart)
+                MenuRow(title: isRemoving ? "Removing Node…" : "Remove Node from This Mac…",
+                        symbol: "trash", disabled: isRemoving, action: actions.remove)
                 Divider().padding(.horizontal, 6).padding(.vertical, 4)
             }
             HStack(spacing: 8) {
                 Image(systemName: "power.circle").frame(width: 18).foregroundStyle(.secondary)
                 Text("Open at Login")
                 Spacer(minLength: 0)
-                Toggle("Open at Login", isOn: $openAtLogin)
+                Toggle("Open at Login", isOn: Binding(get: { openAtLogin }, set: { openAtLogin = actions.setOpenAtLogin($0) }))
                     .labelsHidden()
                     .toggleStyle(.switch)
                     .controlSize(.mini)
-                    .onChange(of: openAtLogin) { _, enabled in actions.setOpenAtLogin(enabled) }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 4)
@@ -118,6 +126,14 @@ struct StatusPanel: View {
             MenuRow(title: "Quit Silo Node", symbol: "xmark.circle", shortcut: "⌘Q", action: actions.quit)
                 .keyboardShortcut("q")
                 .help("The node keeps running after Silo Node quits.")
+            if let appVersion, !appVersion.isEmpty {
+                Text("Silo Node \(appVersion)")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .padding(.horizontal, 10)
+                    .padding(.top, 4)
+                    .padding(.bottom, 2)
+            }
         }
         .padding(6)
     }
@@ -220,6 +236,7 @@ struct MenuRow: View {
     let title: String
     let symbol: String
     var shortcut: String?
+    var disabled = false
     let action: () -> Void
     @State private var hovering = false
 
@@ -228,22 +245,25 @@ struct MenuRow: View {
             HStack(spacing: 8) {
                 Image(systemName: symbol)
                     .frame(width: 18)
-                    .foregroundStyle(hovering ? Color.white : Color.secondary)
+                    .foregroundStyle(highlighted ? Color.white : Color.secondary)
                 Text(title)
                 Spacer(minLength: 0)
                 if let shortcut {
-                    Text(shortcut).foregroundStyle(hovering ? Color.white.opacity(0.8) : Color.secondary)
+                    Text(shortcut).foregroundStyle(highlighted ? Color.white.opacity(0.8) : Color.secondary)
                 }
             }
-            .foregroundStyle(hovering ? Color.white : Color.primary)
+            .foregroundStyle(highlighted ? Color.white : disabled ? Color.secondary : Color.primary)
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
             .contentShape(Rectangle())
-            .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(hovering ? Color.accentColor : .clear))
+            .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(highlighted ? Color.accentColor : .clear))
         }
         .buttonStyle(.plain)
+        .disabled(disabled)
         .onHover { hovering = $0 }
     }
+
+    private var highlighted: Bool { hovering && !disabled }
 }
 
 /// A colored note with what went wrong or what the node waits for, and

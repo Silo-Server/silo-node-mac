@@ -3,10 +3,11 @@ import Foundation
 import Observation
 
 /// Pairs this Mac from Admin's pairing text: downloads the node binary the
-/// server serves for the pairing, checks it against the digest in the text,
-/// and runs its installer (`silo node install --pair - --json`, the pairing
-/// text on stdin), which does everything else. The installer's JSON progress
-/// lines move `phase` through the steps.
+/// server serves for the pairing, checks it against the digest in the text and
+/// Silo's Developer ID code signature, and runs its installer
+/// (`silo node install --pair - --json`, the pairing text on stdin), which does
+/// everything else. The installer's JSON progress lines move `phase` through
+/// the steps.
 @MainActor
 @Observable
 final class PairingRunner {
@@ -61,10 +62,18 @@ final class PairingRunner {
     }
 
     private let workDirectory: URL
+    private let verifier: CodeSignatureVerifier
+    private let session: URLSession
 
     init(workDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
-        .appending(path: "Library/Application Support/Silo Node", directoryHint: .isDirectory)) {
+        .appending(path: "Library/Application Support/Silo Node", directoryHint: .isDirectory),
+         verifier: CodeSignatureVerifier = CodeSignatureVerifier()) {
         self.workDirectory = workDirectory
+        self.verifier = verifier
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.waitsForConnectivity = false
+        session = URLSession(configuration: configuration)
     }
 
     #if DEBUG
@@ -111,7 +120,7 @@ final class PairingRunner {
             components.scheme = "http"
             url = components.url ?? url
         }
-        let (temporary, response) = try await URLSession.shared.download(from: url)
+        let (temporary, response) = try await session.download(from: url)
         defer { try? FileManager.default.removeItem(at: temporary) }
         guard let http = response as? HTTPURLResponse else { throw PairingError.download("The server didn't answer.") }
         switch http.statusCode {
@@ -125,6 +134,9 @@ final class PairingRunner {
         guard digest == pairing.sha256 else {
             throw PairingError.download("The downloaded node doesn't match the one Admin named. Nothing was installed.")
         }
+        note = "Checking Silo's signature…"
+        let verifier = self.verifier
+        try await Task.detached(priority: .userInitiated) { try verifier.verify(binary: temporary) }.value
         try FileManager.default.createDirectory(at: workDirectory, withIntermediateDirectories: true)
         let binary = workDirectory.appending(path: "silo")
         try? FileManager.default.removeItem(at: binary)
@@ -187,16 +199,19 @@ final class PairingRunner {
                 }
             }
         }
-        process.waitUntilExit()
+        let terminationStatus = await Task.detached(priority: .utility) {
+            process.waitUntilExit()
+            return process.terminationStatus
+        }.value
         // The installer exits with an error for a person at a terminal; the
         // install itself worked, so this is a wait, not a failure.
         if let wait {
             phase = .waiting(wait)
             return
         }
-        if process.terminationStatus != 0 {
+        if terminationStatus != 0 {
             let errorText = await errorTail.value
-            throw PairingError.install(errorText.isEmpty ? "The installer stopped with status \(process.terminationStatus)." : errorText)
+            throw PairingError.install(errorText.isEmpty ? "The installer stopped with status \(terminationStatus)." : errorText)
         }
         note = nil
         phase = .succeeded(finished ?? "This Mac is now a Silo transcode node.")

@@ -160,6 +160,8 @@ struct NodeHealth: Decodable, Sendable {
 @Observable
 final class NodeMonitor {
     private(set) var snapshot = NodeSnapshot()
+    /// True while `silo node uninstall` is draining and removing the node.
+    var isRemoving = false
     /// Called after a refresh that changed the snapshot.
     @ObservationIgnored var onChange: (@MainActor (NodeSnapshot) -> Void)?
     /// The panel is open: poll often and measure CPU and memory.

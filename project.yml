@@ -3,10 +3,11 @@ name: SiloNode
 options:
   bundleIdPrefix: org.siloserver
   deploymentTarget:
-    macOS: "14.0"
+    macOS: "15.0"
   createIntermediateGroups: true
 settings:
   base:
+    ARCHS: arm64
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
     SWIFT_VERSION: "6.0"
@@ -26,6 +27,8 @@ targets:
       properties:
         CFBundleDisplayName: Silo Node
         CFBundleName: Silo Node
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         LSUIElement: true
         LSApplicationCategoryType: public.app-category.utilities
         NSLocalNetworkUsageDescription: Silo Node connects to your Silo server on your local network.
