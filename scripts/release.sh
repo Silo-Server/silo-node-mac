@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Builds, Developer ID signs, packages as a DMG, notarizes, staples, and
-# checksums Silo Node for macOS (Apple Silicon).
+# Builds, Developer ID signs, notarizes and staples Silo Node.app, packages it
+# into a signed, notarized, and stapled DMG, and writes a SHA-256 checksum
+# for macOS (Apple Silicon).
 #
 # Run on macOS with Xcode 16+, XcodeGen, and a Developer ID Application
 # certificate in the active or --keychain keychain.
@@ -108,6 +109,58 @@ if [[ ! "$team_id" =~ ^[A-Z0-9]{10}$ ]]; then
   exit 1
 fi
 
+notary_auth=()
+if ((skip_notarize == 0)); then
+  if [[ -n "$keychain_profile" ]]; then
+    notary_auth=(--keychain-profile "$keychain_profile")
+  else
+    asc_key_path="${APP_STORE_CONNECT_API_KEY_PATH:-}"
+    asc_key_id="${APP_STORE_CONNECT_API_KEY_KEY_ID:-}"
+    asc_issuer_id="${APP_STORE_CONNECT_API_KEY_ISSUER_ID:-}"
+    if [[ -z "$asc_key_path" || -z "$asc_key_id" || -z "$asc_issuer_id" ]]; then
+      echo "Notarization requires APP_STORE_CONNECT_API_KEY_PATH, APP_STORE_CONNECT_API_KEY_KEY_ID, and APP_STORE_CONNECT_API_KEY_ISSUER_ID (or --keychain-profile)." >&2
+      exit 1
+    fi
+    notary_auth=(--key "$asc_key_path" --key-id "$asc_key_id" --issuer "$asc_issuer_id")
+  fi
+fi
+
+submit_notary() {
+  local artifact="$1"
+  local label="$2"
+  local result_json="${tmp_dir}/notary-${label}-result.json"
+  local notary_rc=0
+
+  xcrun notarytool submit "$artifact" "${notary_auth[@]}" --wait --timeout 20m --output-format json > "$result_json" || notary_rc=$?
+
+  local status=""
+  local submission_id=""
+  if [[ -s "$result_json" ]]; then
+    status="$(python3 -c 'import json, sys
+try:
+    print(json.load(open(sys.argv[1])).get("status", ""))
+except Exception:
+    pass' "$result_json")"
+    submission_id="$(python3 -c 'import json, sys
+try:
+    print(json.load(open(sys.argv[1])).get("id", ""))
+except Exception:
+    pass' "$result_json")"
+  fi
+  echo "Notarization submission (${label}) ${submission_id:-unknown}: ${status:-exit ${notary_rc}}"
+
+  if ((notary_rc != 0)) || [[ "$status" != "Accepted" ]]; then
+    if [[ -s "$result_json" ]]; then
+      cat "$result_json" >&2
+    fi
+    if [[ -n "$submission_id" ]]; then
+      xcrun notarytool log "$submission_id" "${notary_auth[@]}" >&2 || true
+    fi
+    echo "Notarization (${label}) failed (exit ${notary_rc}, status: ${status:-unknown})." >&2
+    exit 1
+  fi
+}
+
 if [[ -z "$identity" ]]; then
   find_args=(-v -p codesigning)
   if [[ -n "$keychain" ]]; then
@@ -203,6 +256,16 @@ if ! grep -Eq '^Timestamp=' <<< "$details"; then
   exit 1
 fi
 
+if ((skip_notarize == 0)); then
+  app_zip="${tmp_dir}/Silo-Node-app.zip"
+  ditto -c -k --keepParent "$app_path" "$app_zip"
+  submit_notary "$app_zip" "app"
+  rm -f "$app_zip"
+  xcrun stapler staple "$app_path"
+  xcrun stapler validate "$app_path"
+  spctl --assess -vv --type execute "$app_path"
+fi
+
 ln -s /Applications "${stage_dir}/Applications"
 
 dmg_name="Silo-Node-${version}-arm64.dmg"
@@ -228,51 +291,7 @@ codesign "${dmg_sign_args[@]}" "$dmg_path"
 codesign --verify --verbose=2 "$dmg_path"
 
 if ((skip_notarize == 0)); then
-  notary_auth=()
-  if [[ -n "$keychain_profile" ]]; then
-    notary_auth=(--keychain-profile "$keychain_profile")
-  else
-    asc_key_path="${APP_STORE_CONNECT_API_KEY_PATH:-}"
-    asc_key_id="${APP_STORE_CONNECT_API_KEY_KEY_ID:-}"
-    asc_issuer_id="${APP_STORE_CONNECT_API_KEY_ISSUER_ID:-}"
-    if [[ -z "$asc_key_path" || -z "$asc_key_id" || -z "$asc_issuer_id" ]]; then
-      echo "Notarization requires APP_STORE_CONNECT_API_KEY_PATH, APP_STORE_CONNECT_API_KEY_KEY_ID, and APP_STORE_CONNECT_API_KEY_ISSUER_ID (or --keychain-profile)." >&2
-      exit 1
-    fi
-    notary_auth=(--key "$asc_key_path" --key-id "$asc_key_id" --issuer "$asc_issuer_id")
-  fi
-
-  result_json="${tmp_dir}/notary-result.json"
-  notary_rc=0
-  xcrun notarytool submit "$dmg_path" "${notary_auth[@]}" --wait --timeout 20m --output-format json > "$result_json" || notary_rc=$?
-
-  status=""
-  submission_id=""
-  if [[ -s "$result_json" ]]; then
-    status="$(python3 -c 'import json, sys
-try:
-    print(json.load(open(sys.argv[1])).get("status", ""))
-except Exception:
-    pass' "$result_json")"
-    submission_id="$(python3 -c 'import json, sys
-try:
-    print(json.load(open(sys.argv[1])).get("id", ""))
-except Exception:
-    pass' "$result_json")"
-  fi
-  echo "Notarization submission ${submission_id:-unknown}: ${status:-exit ${notary_rc}}"
-
-  if ((notary_rc != 0)) || [[ "$status" != "Accepted" ]]; then
-    if [[ -s "$result_json" ]]; then
-      cat "$result_json" >&2
-    fi
-    if [[ -n "$submission_id" ]]; then
-      xcrun notarytool log "$submission_id" "${notary_auth[@]}" >&2 || true
-    fi
-    echo "Notarization failed (exit ${notary_rc}, status: ${status:-unknown})." >&2
-    exit 1
-  fi
-
+  submit_notary "$dmg_path" "dmg"
   xcrun stapler staple "$dmg_path"
   xcrun stapler validate "$dmg_path"
   spctl --assess -vv --type open --context context:primary-signature "$dmg_path"
