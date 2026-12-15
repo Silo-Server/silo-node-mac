@@ -12,14 +12,12 @@ jobs:
   build:
     name: Build and test
     runs-on: macos-15
-    env:
-      HOMEBREW_NO_AUTO_UPDATE: 1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: scripts/install-xcodegen.sh
       - name: Test
         run: scripts/test.sh
       - name: Build Release

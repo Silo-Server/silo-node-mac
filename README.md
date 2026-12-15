@@ -28,6 +28,7 @@ when the node does not answer.
 ## Build
 
 Needs Xcode 16 or later and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
+CI and release builds use the version and SHA-256 in [scripts/install-xcodegen.sh](scripts/install-xcodegen.sh).
 
 ```sh
 scripts/test.sh          # unit tests
