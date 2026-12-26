@@ -1,0 +1,141 @@
+/// Where `silo node install` keeps a node on this Mac. These paths mirror `nodeInstallPathsIn` in
+/// silo-server's `internal/nodeinstall/node_command.go`; the Go installer owns the files and the app
+/// only reads them.
+namespace silo_node
+
+pub const LAUNCHD_LABEL: str = "org.siloserver.node"
+pub const DEFAULT_PORT: u64 = 8100
+
+pub struct Install {
+    pub directory: str
+    pub binary: str
+    pub env: str
+    pub log: str
+    pub plist: str
+}
+
+pub fn Install.at(home: str) -> Install {
+    let directory = "$home/Library/Application Support/Silo/node"
+    Install {
+        binary: "$directory/silo",
+        env: "$directory/node.env",
+        directory,
+        log: "$home/Library/Logs/Silo/node.log",
+        plist: "$home/Library/LaunchAgents/$LAUNCHD_LABEL.plist",
+    }
+}
+
+/// Whether `path` is a file someone may run.
+priv fn is_program(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let st = std.sys.Fs.stat(path)?
+        st.kind is .File && (st.mode & 0o111) != 0
+    } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn Install.is_installed(i: Install) -> bool needs { std.sys.Fs } { is_program(i.binary) }
+
+/// The values `node.env` sets, or none when it is missing or unreadable.
+pub fn Install.environment(i: Install) -> Map<str, str> needs { std.sys.Fs } {
+    parse_env(std.sys.Fs.read_text(i.env) ?? "")
+}
+
+/// The port the node listens on: `PORT` from `node.env`, else the default.
+pub fn port_in(env: Map<str, str>) -> u64 {
+    let .Some(text) = env.get_view("PORT") else { return DEFAULT_PORT }
+    let port = std.num.parse_u64(text) ?? DEFAULT_PORT
+    if port >= 1 && port <= 65535 { port } else { DEFAULT_PORT }
+}
+
+/// The FFmpeg the node runs, for display: the first the node finds, in its order on a Mac
+/// (silo-server `playback.ffmpegBinary`, then `MacOSFFmpegPaths`): Silo FFmpeg beside the binary,
+/// Silo FFmpeg in /opt, then Homebrew's ffmpeg-full.
+pub fn Install.ffmpeg_name(i: Install) -> Option<str> needs { std.sys.Fs } {
+    let newest: Option<str> = .None
+    let entries = std.sys.Fs.list(i.directory) ?? []
+    for entry in entries {
+        if !entry.name.starts_with("ffmpeg-") { continue }
+        let newer = if newest is .Some(best) { natural_cmp(best, entry.name) is .Less } else { true }
+        if newer { newest = .Some(entry.name.clone()) }
+    }
+    if newest is .Some(name) {
+        if is_program("${i.directory}/$name/bin/ffmpeg") {
+            let version: view str = name["ffmpeg-".len()..]
+            return .Some("Silo FFmpeg $version")
+        }
+    }
+    if is_program("/opt/silo-ffmpeg/bin/ffmpeg") { return .Some("Silo FFmpeg") }
+    if is_program("/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg") || is_program("/usr/local/opt/ffmpeg-full/bin/ffmpeg") {
+        return .Some("Homebrew ffmpeg-full")
+    }
+    .None
+}
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// Orders names the way Finder does: runs of digits compare as numbers, so `silo10` follows `silo9`.
+pub fn natural_cmp(a: str, b: str) -> Ordering {
+    loop (i: u64 = 0, j: u64 = 0) {
+        if i >= a.len() || j >= b.len() { break (a.len() - i).cmp(b.len() - j) }
+        if is_digit(a.byte(i)) && is_digit(b.byte(j)) {
+            let ai = i
+            let bj = j
+            while ai < a.len() && a.byte(ai) == '0' { ai += 1 }
+            while bj < b.len() && b.byte(bj) == '0' { bj += 1 }
+            let ae = ai
+            let be = bj
+            while ae < a.len() && is_digit(a.byte(ae)) { ae += 1 }
+            while be < b.len() && is_digit(b.byte(be)) { be += 1 }
+            // Without leading zeros, the longer run of digits is the larger number.
+            if ae - ai != be - bj { break (ae - ai).cmp(be - bj) }
+            let order: Ordering = .Equal
+            for k in 0..(ae - ai) {
+                if order is .Equal { order = a.byte(ai + k).cmp(b.byte(bj + k)) }
+            }
+            if !(order is .Equal) { break order }
+            continue(ae, be)
+        }
+        if a.byte(i) != b.byte(j) { break a.byte(i).cmp(b.byte(j)) }
+        continue(i + 1, j + 1)
+    }
+}
+
+/// Parses the `KEY=value` lines the Go installer writes (`renderNodeEnv` and `quoteNodeEnv` in
+/// silo-server): a value in double quotes with `\` escapes, or in single quotes, which escape
+/// nothing. Blank lines and `#` comments are skipped.
+pub fn parse_env(text: str) -> Map<str, str> {
+    let values: Map<str, str> = Map.new()
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let at = line.find("=") catch { NotFound { .. } => continue }
+        let key = line[..at].trim().clone()
+        values.insert(move key, unquote(line[at + 1..].trim()))
+    }
+    values
+}
+
+priv fn unquote(value: str) -> str {
+    let n = value.len()
+    if n < 2 { return value.clone() }
+    let quote = value.byte(0)
+    if quote != value.byte(n - 1) || (quote != '"' && quote != '\'') { return value.clone() }
+    if quote == '\'' {
+        let inner: view str = value[1..n - 1]
+        return inner.to_owned()
+    }
+    let out = std.bytes.Bytes.new()
+    let escaped = false
+    for i in 1..n - 1 {
+        let c = value.byte(i)
+        if escaped {
+            out.push_byte(c)
+            escaped = false
+        } else if c == '\\' {
+            escaped = true
+        } else {
+            out.push_byte(c)
+        }
+    }
+    out.to_str() ?? value.clone()
+}

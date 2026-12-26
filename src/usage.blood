@@ -1,0 +1,81 @@
+/// Measures the node with libproc calls, which start no process: the node's own CPU time and that of
+/// its children, the running ones read directly and the finished ones from the node's child times.
+namespace silo_node
+
+@derive(Copy)
+pub struct Sampler {
+    priv pid: i32 = 0
+    /// The CPU time and clock of the last sample, in nanoseconds.
+    priv last: Option<(u64, u64)> = .None
+}
+
+/// Counter positions in `rusage_info_v4` after its UUID.
+const USER_TIME: u64 = 0
+const SYSTEM_TIME: u64 = 1
+const FOOTPRINT: u64 = 7
+const CHILD_USER_TIME: u64 = 10
+const CHILD_SYSTEM_TIME: u64 = 11
+
+@derive(Copy)
+priv struct Reading { own: u64, children: u64, memory: u64 }
+
+/// rusage times are mach ticks, which are not nanoseconds on Apple silicon.
+priv fn reading(pid: i32) -> Option<Reading> needs { Sys } {
+    let info = ProcUsage { uuid: [0; 2], v: [0; 35] }
+    if Sys.proc_usage(pid, 4, mut info) != 0 { return .None }
+    let base = Timebase { numer: 1, denom: 1 }
+    let _ = Sys.timebase(mut base)
+    let numer = base.numer.to_u64()
+    let denom = std.num.max(base.denom.to_u64(), 1)
+    .Some(Reading {
+        own: (info.v[USER_TIME] + info.v[SYSTEM_TIME]) * numer / denom,
+        children: (info.v[CHILD_USER_TIME] + info.v[CHILD_SYSTEM_TIME]) * numer / denom,
+        memory: info.v[FOOTPRINT],
+    })
+}
+
+pub fn path_of(pid: i32) -> str needs { Sys } {
+    let buffer: [u8; 4096] = [0; 4096]
+    let n = Sys.proc_path(pid, mut buffer, 4096)
+    if n <= 0 { return "" }
+    std.text.from_utf8_lossy(buffer[..n.to_u64()])
+}
+
+/// This user's process running `binary`, or 0.
+priv fn find(binary: str) -> i32 needs { Sys } {
+    let pids: [i32; 4096] = [0; 4096]
+    let bytes = Sys.proc_list(4, Sys.getuid(), mut pids, 16384)
+    if bytes <= 0 { return 0 }
+    for i in 0..bytes.to_u64() / 4 {
+        if pids[i] > 0 && path_of(pids[i]) == binary { return pids[i] }
+    }
+    0
+}
+
+pub fn Sampler.sample(mut s: Sampler, binary: str, now_ns: u64) -> Option<Usage> needs { Sys } {
+    if s.pid == 0 || path_of(s.pid) != binary {
+        s = Sampler { pid: find(binary) }
+    }
+    if s.pid == 0 { return .None }
+    let .Some(node) = reading(s.pid) else {
+        s = Sampler {}
+        return .None
+    }
+    let cpu = node.own + node.children
+    let memory = node.memory
+    let children: [i32; 64] = [0; 64]
+    let count = Sys.proc_children(s.pid, mut children, 256)
+    for i in 0..std.num.clamp(count, 0, 64).to_u64() {
+        if reading(children[i]) is .Some(child) {
+            cpu += child.own
+            memory += child.memory
+        }
+    }
+    let percent: Option<u64> = .None
+    if s.last is .Some(before) {
+        // A finished child moves into the node's child times a moment later, so the sum can dip.
+        if now_ns > before.1 && cpu >= before.0 { percent = .Some((cpu - before.0) * 100_000 / (now_ns - before.1)) }
+    }
+    s.last = .Some((cpu, now_ns))
+    .Some(Usage { cpu: percent, memory })
+}

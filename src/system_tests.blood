@@ -1,0 +1,163 @@
+namespace silo_node
+
+/// What `verify_signature` refused `path` for, or `None` when it accepted it.
+priv fn refusal(path: str, rule: str, hardened: bool) -> Option<Untrusted> needs { Sys } {
+    try {
+        verify_signature(path, rule, hardened)?
+        .None
+    } catch { e => .Some(e) }
+}
+
+/// A copy of /bin/ls in a new directory, signed ad hoc with the node's identifier.
+priv fn signed_copy(dir: str, runtime: bool) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let copy = "$dir/silo"
+    let _ = std.sys.Fs.copy_file("/bin/ls", copy)?
+    let sign = std.sys.command("/usr/bin/codesign")
+    for a in ["--force", "--sign", "-", "--identifier", "org.siloserver.node.agent"] { std.sys.arg(mut sign, a) }
+    if runtime { for a in ["--options", "runtime"] { std.sys.arg(mut sign, a) } }
+    std.sys.arg(mut sign, copy)
+    let _ = std.sys.Process.run(sign)?
+    copy
+}
+
+const APPLE_LS: str = "anchor apple and identifier \"com.apple.ls\""
+const NODE_NAME_ONLY: str = "identifier \"org.siloserver.node.agent\""
+
+test "Apple's own signature passes a matching requirement and fails Silo's" {
+    provide { Sys } {
+        assert refusal("/bin/ls", APPLE_LS, false) is .None
+        // `WrongSignature`, not `BadRequirement`: macOS reads Silo's requirement and rejects the file.
+        assert refusal("/bin/ls", NODE_REQUIREMENT, true) == .Some(Untrusted.WrongSignature)
+        assert refusal("/bin/ls", "anchor apple and identifier \"com.apple.wrong\"", false) == .Some(Untrusted.WrongSignature)
+    }
+}
+
+test "a requirement macOS can't read refuses the file" {
+    provide { Sys } {
+        assert refusal("/bin/ls", "anchor nonsense (", false) == .Some(Untrusted.BadRequirement)
+        assert refusal("/no/such/file", APPLE_LS, false) == .Some(Untrusted.Unreadable)
+    }
+}
+
+test "an ad hoc signature with the node's identifier is not Silo's" {
+    provide { std.sys.Host, Sys } {
+        let dir = std.r#test.TempDir.with_prefix("silo-sign")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let copy = signed_copy(dir.path(), true)?
+        assert refusal(copy, NODE_REQUIREMENT, true) == .Some(Untrusted.WrongSignature)
+    }
+}
+
+test "hardened runtime is required, and recognised when present" {
+    provide { std.sys.Host, Sys } {
+        let plain = std.r#test.TempDir.with_prefix("silo-plain")?
+        defer std.r#test.TempDir.close_quiet(move plain)
+        assert refusal(signed_copy(plain.path(), false)?, NODE_NAME_ONLY, true) == .Some(Untrusted.NoHardenedRuntime)
+        let hard = std.r#test.TempDir.with_prefix("silo-hard")?
+        defer std.r#test.TempDir.close_quiet(move hard)
+        assert refusal(signed_copy(hard.path(), true)?, NODE_NAME_ONLY, true) is .None
+    }
+}
+
+test "a file changed after signing is refused" {
+    provide { std.sys.Host, Sys } {
+        let dir = std.r#test.TempDir.with_prefix("silo-tamper")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let copy = "${dir.path()}/ls"
+        let bytes = std.sys.Fs.read("/bin/ls")?
+        for b in [0u8, 0xFF, 0x42] { bytes.push(b) }
+        std.sys.Fs.write(copy, bytes)?
+        assert refusal(copy, APPLE_LS, false) == .Some(Untrusted.WrongSignature)
+    }
+}
+
+test "a file's SHA-256 is the published one for its bytes" {
+    provide { std.sys.Host, Sys } {
+        let dir = std.r#test.TempDir.with_prefix("silo-sha")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/abc"
+        std.sys.write_text(path, "abc")?
+        assert (sha256_file(path) ?? "") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        std.sys.write_text(path, "")?
+        assert sha256_file(path) is .None
+        assert sha256_file("/no/such/file") is .None
+    }
+}
+
+/// The pairing text holds a one-time secret, so it reaches the installer on stdin, never in its
+/// arguments, and stdin closes so the installer reads EOF: cat finishes only once it does.
+@timeout(ms: 20000)
+test "the pairing text goes to the installer on stdin" {
+    assert INSTALLER_ARGS == ["node", "install", "--pair", "-", "--json"]
+    provide { std.sys.Host } {
+        let seen: Vec<str> = []
+        let done = run_streaming("/bin/cat", [], "silo-pair:v1:c2VjcmV0", mut seen) { all, move text => all.push(move text) }?
+        assert seen == ["silo-pair:v1:c2VjcmV0"]
+        assert done.exit == std.sys.Exit.Code(0)
+    }
+}
+
+/// An installer that writes more to stderr than a pipe holds must still finish, and the failure
+/// message keeps only its last lines.
+@timeout(ms: 20000)
+test "long error output neither blocks the installer nor fills the message" {
+    provide { std.sys.Host } {
+        let lines: u64 = 0
+        let script = "echo first; head -c 300000 /dev/zero | tr '\\0' x >&2; printf '\\nsilo node: last line\\n' >&2; printf second; exit 3"
+        let done = run_streaming("/bin/sh", ["-c", script], "x", mut lines) { n, move _ => n += 1 }?
+        assert lines == 2
+        assert done.errors == "silo node: last line"
+        assert done.exit == std.sys.Exit.Code(3)
+    }
+}
+
+@timeout(ms: 20000)
+test "an installer that exits without reading stdin reports its own error" {
+    provide { std.sys.Host } {
+        let big = std.text.repeat("x", 300000)
+        let none: u64 = 0
+        let done = run_streaming("/bin/sh", ["-c", "echo refused >&2; exit 1"], big, mut none) { _, move _ => {} }?
+        assert done.errors == "refused" && done.exit == std.sys.Exit.Code(1)
+    }
+}
+
+test "the sampler measures a running process and its children, then notices it is gone" {
+    provide { std.sys.Host, Sys } {
+        let dir = std.r#test.TempDir.with_prefix("silo-usage")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        // A copy, so the path is this test's alone. It keeps a child busy for the CPU reading.
+        let shell = std.sys.Fs.resolve(dir.path())?
+        shell.push("/busy")
+        let _ = std.sys.Fs.copy_file("/bin/bash", shell)?
+        let _ = std.sys.Process.run(std.sys.Command { args: ["755", shell.clone()], ..std.sys.command("/bin/chmod") })?
+        // macOS kills a copied system program until it has a signature of its own.
+        let _ = std.sys.Process.run(std.sys.Command { args: ["--force", "--sign", "-", shell.clone()], ..std.sys.command("/usr/bin/codesign") })?
+        let cmd = std.sys.command(shell)
+        for a in ["-c", "(while :; do :; done) & wait"] { std.sys.arg(mut cmd, a) }
+        let child = std.sys.spawn_io(cmd, .piped())?
+        let sampler = Sampler {}
+        let first: Option<Usage> = .None
+        let second: Option<Usage> = .None
+        for _ in 0..100u64 {
+            if second is .None {
+                let _ = child.wait_within(20_000_000) ?? .None
+                let got = sampler.sample(shell, std.perf.now_ns())
+                if first is .None { first = got } else if got is .Some(u) { if (u.cpu ?? 0) > 10_000 { second = got } }
+            }
+        }
+        std.sys.IoChild.abort(move child)
+        assert first is .Some(_)
+        let .Some(usage) = second else { fail NotFound {} }
+        assert usage.memory > 1_000_000 && usage.memory < 200_000_000
+        assert (usage.cpu ?? 0) < 400_000
+        assert sampler.sample(shell, std.perf.now_ns()) is .None
+    }
+}
+
+test "the chip has a name and addresses keep the path a server is mounted under" {
+    provide { Sys } {
+        assert chip_name().starts_with("Apple")
+        assert (url_join("https://192.0.2.10:8090/silo", "api/v2/node-pairings/p123/binary") ?? "") == "https://192.0.2.10:8090/silo/api/v2/node-pairings/p123/binary"
+        assert (url_join("http://192.0.2.10:8090", "admin/nodes") ?? "") == "http://192.0.2.10:8090/admin/nodes"
+    }
+}

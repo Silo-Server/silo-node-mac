@@ -1,0 +1,217 @@
+/// How the panel and the menu bar item describe a snapshot.
+namespace silo_node
+
+@derive(Copy, Eq)
+pub enum Tone { Gray, Green, Blue, Orange, Red }
+
+/// What a control asks the app to do. A control carries its position in `ACTS` as its tag.
+@derive(Copy, Eq, Show)
+pub enum Act {
+    TogglePanel, PanelClosed, OpenSetup, OpenAdmin, OpenPrivacy, ShowLog, Start, Restart, Remove, LoginItem, Quit,
+    Reopen, SetupClosed, TextChanged, Paste, ClearText, CloseSetup, AddMac, TryAgain,
+}
+
+const ACTS: [Act; 19] = [
+    .TogglePanel, .PanelClosed, .OpenSetup, .OpenAdmin, .OpenPrivacy, .ShowLog, .Start, .Restart, .Remove, .LoginItem, .Quit,
+    .Reopen, .SetupClosed, .TextChanged, .Paste, .ClearText, .CloseSetup, .AddMac, .TryAgain,
+]
+
+pub fn Act.tag(a: Act) -> i64 {
+    for i in 0..ACTS.len() {
+        if ACTS[i] == a { return i.to_i64() + 1 }
+    }
+    0
+}
+
+pub fn Act.from_tag(tag: i64) -> Option<Act> {
+    if tag < 1 || tag > ACTS.len().to_i64() { .None } else { .Some(ACTS[tag.to_u64() - 1]) }
+}
+
+pub fn Snapshot.title(s: Snapshot) -> str {
+    match s.status {
+        .NotInstalled => "Not set up"
+        .Stopped => "Node stopped"
+        .NotConnected => "Node not responding"
+        .Waiting(wait) => if wait.is_closed() { "Pairing ended" } else { "Waiting for the server" }
+        .KeyRejected => "Removed from the server"
+        .Draining => "Finishing streams"
+        .Running => {
+            let n = s.jobs.total()
+            if n == 0 {
+                "Ready"
+            } else if s.jobs.trickplay + s.jobs.other == 0 {
+                // Video, audio and remux jobs are each a stream someone plays.
+                if n == 1 { "Converting 1 stream" } else { "Converting $n streams" }
+            } else {
+                if n == 1 { "Working on 1 job" } else { "Working on $n jobs" }
+            }
+        }
+    }
+}
+
+pub fn Snapshot.subtitle(s: Snapshot) -> str {
+    if s.status is .NotInstalled { return "This Mac isn't a Silo node yet" }
+    if s.host is .Some(host) { "Transcode node for $host" } else { "Silo transcode node" }
+}
+
+/// The SF Symbol in the panel's colored circle.
+pub fn Snapshot.symbol(s: Snapshot) -> str {
+    match s.status {
+        .NotInstalled => "plus"
+        .Stopped => "pause.fill"
+        .NotConnected => "exclamationmark"
+        .Waiting { .. } => "hourglass"
+        .KeyRejected => "xmark"
+        .Draining => "arrow.down.to.line"
+        .Running => if s.jobs.total() > 0 { "play.fill" } else if s.folders_unreadable() { "exclamationmark" } else { "checkmark" }
+    }
+}
+
+pub fn Snapshot.tone(s: Snapshot) -> Tone {
+    match s.status {
+        .NotInstalled => .Gray
+        .Stopped | .NotConnected => .Orange
+        .Waiting { .. } => .Orange
+        .KeyRejected => .Red
+        .Draining => .Blue
+        .Running => if s.jobs.total() > 0 { .Blue } else if s.folders_unreadable() { .Orange } else { .Green }
+    }
+}
+
+/// A colored note with what went wrong or what the node waits for, and what to do about it.
+pub struct Callout {
+    pub tone: Tone
+    pub symbol: str
+    pub text: str
+    pub actions: Vec<(str, Act)> = []
+}
+
+pub fn Snapshot.callout(s: Snapshot) -> Option<Callout> {
+    match s.status {
+        .NotInstalled => .None
+        .Running => {
+            if !s.folders_unreadable() { return .None }
+            let .Some(folders) = s.folders else { return .None }
+            let actions: Vec<(str, Act)> = []
+            if folders.denied > 0 {
+                // Asked once; after "Don't Allow" macOS never asks again.
+                actions.push(("Open Settings", .OpenPrivacy))
+                if s.server is .Some(_) { actions.push(("Show Folders in Silo", .OpenAdmin)) }
+                let which = if folders.denied == 1 { "a shared folder" } else { "${folders.denied} shared folders" }
+                return .Some(Callout {
+                    tone: .Orange, symbol: "lock.trianglebadge.exclamationmark", actions,
+                    text: "macOS doesn't let the node read $which. Turn on Network Volumes for “silo” in Privacy & Security › Files & Folders.",
+                })
+            }
+            if s.server is .Some(_) { actions.push(("Show Folders in Silo", .OpenAdmin)) }
+            .Some(Callout {
+                tone: .Orange, symbol: "externaldrive.badge.exclamationmark", actions,
+                text: if folders.missing == 1 {
+                    "A shared folder the node reads media from isn't connected. Titles in it play on another node until you connect the share again."
+                } else {
+                    "${folders.missing} shared folders the node reads media from aren't connected. Titles in them play on another node until you connect the shares again."
+                },
+            })
+        }
+        .Stopped => .Some(Callout {
+            tone: .Orange, symbol: "pause.circle.fill", actions: [("Start Node", .Start)],
+            text: "The node isn't running, so Silo can't send video to this Mac.",
+        })
+        .NotConnected => .Some(Callout {
+            tone: .Orange, symbol: "exclamationmark.triangle.fill", actions: [("Show Log", .ShowLog), ("Restart Node", .Restart)],
+            text: "The node is running but doesn't answer yet. It may still be starting; the log shows what it's doing.",
+        })
+        .Waiting(wait) => .Some(Callout {
+            tone: .Orange, symbol: "hourglass", actions: [("Set Up Again…", .OpenSetup)],
+            text: if wait.is_closed() { wait.explanation() } else { "${wait.explanation()} Silo keeps checking for an hour after pairing." },
+        })
+        .KeyRejected => .Some(Callout {
+            tone: .Red, symbol: "xmark.octagon.fill", actions: [("Set Up Again…", .OpenSetup)],
+            text: "The server no longer accepts this node. It was deleted in Admin › Nodes, or its key changed.",
+        })
+        .Draining => .Some(Callout {
+            tone: .Blue, symbol: "arrow.down.to.line.circle.fill",
+            text: "The node finishes its current streams. Silo sends it no new work until it's enabled again in Admin › Nodes.",
+        })
+    }
+}
+
+pub fn converting_text(n: u64) -> str { "$n converting" }
+
+pub fn folders_text(f: SharedFolders) -> str {
+    if f.unreadable() == 0 { return if f.count == 1 { "Connected" } else { "All ${f.count} connected" } }
+    if f.denied == 0 { return "${f.missing} of ${f.count} missing" }
+    if f.missing == 0 { return "${f.denied} of ${f.count} not allowed" }
+    "${f.unreadable()} of ${f.count} unavailable"
+}
+
+pub fn cpu_text(u: Option<Usage>) -> str {
+    let .Some(usage) = u else { return "–" }
+    let .Some(cpu) = usage.cpu else { return "–" }
+    if cpu > 0 && cpu < 1000 { return "<1%" }
+    "${(cpu + 500) / 1000}%"
+}
+
+/// Whether only CPU and memory differ, which change at every look; the rest rarely does.
+pub fn Snapshot.same_but_usage(a: Snapshot, b: Snapshot) -> bool {
+    let x = Snapshot { usage: .None, ..a.clone() }
+    let y = Snapshot { usage: .None, ..b.clone() }
+    x == y
+}
+
+/// What the menu bar item shows; equal values draw the same image.
+@derive(Copy, Eq)
+pub enum Mark { Dimmed, Normal, Attention }
+
+@derive(Copy, Eq)
+pub struct BarIcon { pub mark: Mark, pub count: u64 }
+
+pub fn Snapshot.bar_icon(s: Snapshot) -> BarIcon {
+    let mark: Mark = if s.status is .NotInstalled {
+        .Dimmed
+    } else if s.status.needs_attention() || s.folders_unreadable() {
+        .Attention
+    } else {
+        .Normal
+    }
+    BarIcon { mark, count: if s.status is .Running { s.jobs.total() } else { 0 } }
+}
+
+/// Seconds until the node is asked again. It costs next to nothing while nobody looks: once a minute
+/// when idle, every 10 seconds while it converts video (for the count in the menu bar), and every 2
+/// seconds only while the panel is open.
+pub fn Snapshot.next_check(s: Snapshot, panel_open: bool) -> f64 {
+    if panel_open {
+        // A first CPU reading needs two samples; take the second soon.
+        if s.usage is .Some(u) { if u.cpu is .None { return 0.6 } }
+        return 2.0
+    }
+    if s.jobs.total() > 0 { return 10.0 }
+    if s.status.needs_attention() || s.folders_unreadable() { return 15.0 }
+    60.0
+}
+
+/// Where setup stands.
+@derive(Eq)
+pub enum Phase {
+    Idle
+    Running { step: Step }
+    Succeeded { text: str }
+    /// Installed, but the server has not enabled the node yet. It keeps checking, and the menu bar
+    /// shows when it is ready.
+    Waiting { wait: Wait }
+    Failed { text: str, at: Step }
+}
+
+@derive(Copy, Eq)
+pub enum StepState { Pending, Running, Done, Waiting, Failed }
+
+pub fn Phase.state_of(p: Phase, step: Step) -> StepState {
+    match p {
+        .Idle => .Pending
+        .Running(now) => if step < now { .Done } else if step == now { .Running } else { .Pending }
+        .Succeeded { .. } => .Done
+        .Waiting { .. } => if step < Step.Confirm { .Done } else { .Waiting }
+        .Failed { at, .. } => if step < at { .Done } else if step == at { .Failed } else { .Pending }
+    }
+}

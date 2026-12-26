@@ -1,0 +1,126 @@
+namespace silo_node
+
+const DIGEST: str = "abababababababababababababababababababababababababababababababab"
+
+/// Pairing text for the JSON fields given.
+priv fn pairing_text(json: str) -> str {
+    "$PAIRING_PREFIX${std.enc.base64_str(json, .UrlNoPad)}"
+}
+
+test "pairing text from Admin parses, with its digest lowercased and surrounding space dropped" {
+    provide { Sys } {
+        let text = pairing_text("{\"core\":\"https://192.0.2.10:8090/silo\",\"id\":\"p123\",\"sha256\":\"${DIGEST.upper()}\",\"spki\":\"n4bQ\",\"secret\":\"s3cret\"}")
+        let .Some(p) = Pairing.parse("  $text\n") else { fail NotFound {} }
+        assert p.sha256 == DIGEST
+        assert p.host == "192.0.2.10"
+        assert p.https && p.pinned && !p.is_unencrypted()
+        assert p.raw == text
+    }
+}
+
+/// The text carries the digest the downloaded binary is checked against, so text missing or mangling
+/// any part must not parse.
+test "incomplete or altered pairing text is refused" {
+    provide { Sys } {
+        let core = "\"core\":\"http://host:8090\""
+        let id = "\"id\":\"p1\""
+        let sha = "\"sha256\":\"$DIGEST\""
+        let secret = "\"secret\":\"s\""
+        let whole = pairing_text("{$core,$id,$sha,$secret}")
+        let .Some(p) = Pairing.parse(whole) else { fail NotFound {} }
+        assert p.is_unencrypted()
+
+        assert Pairing.parse(pairing_text("{$id,$sha,$secret}")) is .None
+        assert Pairing.parse(pairing_text("{$core,$sha,$secret}")) is .None
+        assert Pairing.parse(pairing_text("{$core,$id,$secret}")) is .None
+        assert Pairing.parse(pairing_text("{$core,$id,$sha}")) is .None
+        assert Pairing.parse(pairing_text("{$core,$id,\"sha256\":\"abc\",$secret}")) is .None
+        assert Pairing.parse(pairing_text("{\"core\":\"file:///etc\",$id,$sha,$secret}")) is .None
+        assert Pairing.parse(whole.replace("silo-pair:v1:", "silo-pair:v2:")) is .None
+    }
+}
+
+/// The host in the confirmation must be the one contacted, not text dressed up in front of it.
+test "the host shown is the one contacted when the address carries a user name" {
+    provide { Sys } {
+        let text = pairing_text("{\"core\":\"http://silo.example@192.0.2.66:8090\",\"id\":\"p1\",\"sha256\":\"$DIGEST\",\"secret\":\"s\"}")
+        let .Some(p) = Pairing.parse(text) else { fail NotFound {} }
+        assert p.host == "192.0.2.66"
+    }
+}
+
+/// node.env is written by the Go installer; misreading its quoting would point the app at the wrong
+/// server or port.
+test "node.env parses with the installer's quoting" {
+    let env = parse_env("MODE=\"transcode\"\nSILO_CORE_URL=\"http://192.0.2.10:8090/silo\\$$path\"\nPORT=\"8101\"\nNOTE='has \"quotes\"'\n# comment\n\n")
+    assert (env.get_cloned("SILO_CORE_URL") ?? "") == "http://192.0.2.10:8090/silo$$path"
+    assert (env.get_cloned("NOTE") ?? "") == "has \"quotes\""
+    assert port_in(env) == 8101
+    assert port_in(Map.new()) == DEFAULT_PORT
+    assert port_in(parse_env("PORT=99999")) == DEFAULT_PORT
+}
+
+test "version names sort by number, not by letter" {
+    assert natural_cmp("ffmpeg-8.1.3-silo9", "ffmpeg-8.1.3-silo10") is .Less
+    assert natural_cmp("ffmpeg-8.10.0", "ffmpeg-8.9.9") is .Greater
+    assert natural_cmp("ffmpeg-8.1", "ffmpeg-8.1") is .Equal
+    assert natural_cmp("ffmpeg-8.1", "ffmpeg-8.1.1") is .Less
+}
+
+test "the newest bundled FFmpeg is the one named" {
+    provide { std.sys.Host } {
+        let home = std.r#test.TempDir.with_prefix("silo-node")?
+        defer std.r#test.TempDir.close_quiet(move home)
+        let install = Install.at(home.path())
+        for version in ["8.1.3-silo9", "8.1.3-silo10"] {
+            let dir = "${install.directory}/ffmpeg-$version/bin"
+            std.sys.Fs.make_dir_all(dir)?
+            std.sys.write_text("$dir/ffmpeg", "#!/bin/sh\n")?
+            let _ = std.sys.Process.run(std.sys.Command { args: ["755", "$dir/ffmpeg"], ..std.sys.command("/bin/chmod") })?
+        }
+        assert (install.ffmpeg_name() ?? "") == "Silo FFmpeg 8.1.3-silo10"
+        assert !install.is_installed()
+    }
+}
+
+test "a health answer gives the state, jobs, free space and shared folders" {
+    let h = parse_health("{\"status\":\"ok\",\"active_jobs\":4,\"active_jobs_by_kind\":{\"video_transcode\":2,\"trickplay\":1},\"build\":{\"display\":\"8ecd5bb1\"},\"artifacts\":{\"fs_used_bytes\":40,\"fs_total_bytes\":100},\"path_mappings\":{\"count\":3,\"missing\":[0,2]}}")?
+    assert h.status is .Running
+    assert h.jobs == Jobs { video: 2, trickplay: 1, other: 1 }
+    assert (h.build ?? "") == "8ecd5bb1"
+    assert (h.scratch_free ?? 0) == 60
+    assert h.folders == .Some(SharedFolders { count: 3, missing: 2 })
+}
+
+test "a refused key outranks a pairing, and a pairing outranks draining" {
+    assert parse_health("{\"status\":\"draining\",\"active_jobs\":0,\"key_rejected\":true,\"pairing\":{\"state\":\"failed\"}}")?.status is .KeyRejected
+    let waiting = parse_health("{\"status\":\"draining\",\"active_jobs\":0,\"pairing\":{\"state\":\"failed\",\"reason\":\"unreachable\"}}")?.status
+    assert waiting == Status.Waiting(Wait { state: "failed", reason: .Some("unreachable") })
+    assert parse_health("{\"status\":\"drained\",\"active_jobs\":0}")?.status is .Draining
+}
+
+test "a health answer missing what the app needs is refused, not guessed" {
+    for body in ["", "{}", "{\"status\":\"ok\"}", "{\"active_jobs\":0}", "<html></html>"] {
+        let refused = try { let _ = parse_health(body)?; false } catch { std.json.Bad { .. } => true }
+        assert refused
+    }
+}
+
+/// The app shows the installer's progress from its --json lines; a line it can't read must be
+/// skipped, not shown, and must not end the setup.
+test "installer lines map to steps, notes and outcomes" {
+    assert parse_progress("{\"step\":\"redeem\",\"message\":\"Pairing\"}") is .Some(.Reached(.Pair))
+    assert parse_progress("Installed the Silo transcode node") is .None
+    assert parse_progress("{\"step\":\"log\"}") is .None
+    assert parse_progress("{\"step\":\"new-step\",\"message\":\"x\"}") is .None
+    let last = parse_progress("{\"message\":\"The node is installed.\",\"reason\":\"unreachable\",\"state\":\"failed\",\"step\":\"unconfirmed\"}")
+    let .Some(.Unconfirmed(wait)) = last else { fail NotFound {} }
+    assert wait == Wait { state: "failed", reason: .Some("unreachable") }
+}
+
+test "installer errors read as sentences and keep only whole last lines" {
+    assert installer_error("silo node: the server refused the pairing") == "The server refused the pairing"
+    assert installer_error("") == ""
+    assert tail_lines("xxxxxxxxxxxxxxxx\nlast line\n", 14) == "last line"
+    assert tail_lines("short\n", 100) == "short"
+}

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Runs the unit tests. Needs Xcode 16+ and XcodeGen.
+# Checks the source and runs the tests. Needs Xcode 16+ and Blood.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-xcodegen generate --quiet
-xcodebuild -project SiloNode.xcodeproj -scheme SiloNode -derivedDataPath build -destination 'platform=macOS' test
+blood check src
+blood test src

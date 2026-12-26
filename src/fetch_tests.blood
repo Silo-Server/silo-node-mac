@@ -1,0 +1,89 @@
+namespace silo_node
+
+/// A web server on this Mac that sends each request the bytes of `reply`.
+priv fn serve(dir: str, port: u64, reply: str) -> std.sys.IoChild needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    std.sys.write_text("$dir/reply", reply)?
+    let cmd = std.sys.command("/bin/sh")
+    for a in ["-c", "while :; do /usr/bin/nc -l 127.0.0.1 $port < '$dir/reply' >/dev/null; done"] { std.sys.arg(mut cmd, a) }
+    std.sys.spawn_io(cmd, .piped())?
+}
+
+/// The answer once the server is up.
+priv fn get_soon(url: str) -> Option<Reply> needs { Sys, std.sys.Clock } {
+    for _ in 0..50u64 {
+        let got: Option<Reply> = try { .Some(get(url, 2.0)?) } catch { NoAnswer { .. } => .None }
+        if got is .Some(_) { return got }
+        std.time.sleep(std.time.millis(20))
+    }
+    .None
+}
+
+priv fn http(status: str, body: str) -> str { "HTTP/1.1 $status\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body" }
+
+@timeout(ms: 20000)
+test "a request answers the status and body, and says so when nothing answers" {
+    provide { std.sys.Host, Sys } {
+        let dir = std.r#test.TempDir.with_prefix("silo-get")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let server = serve(dir.path(), 48731, http("503 Busy", "{\"status\":\"draining\"}"))?
+        let reply = get_soon("http://127.0.0.1:48731/api/v1/health")
+        std.sys.IoChild.abort(move server)
+        let .Some(got) = reply else { fail NotFound {} }
+        assert got.status == 503 && got.body == "{\"status\":\"draining\"}"
+
+        let refused = try { let _ = get("http://127.0.0.1:48739/", 2.0)?; "" } catch { NoAnswer { message } => message }
+        assert !refused.is_empty()
+    }
+}
+
+/// A pairing whose download is served from this Mac.
+priv fn local_pairing(port: u64, move sha256: str) -> Pairing {
+    Pairing { core: "http://127.0.0.1:$port", host: "127.0.0.1", https: false, id: "p1", sha256, pinned: false, raw: "silo-pair:v1:x" }
+}
+
+/// What `fetch_node` refuses `p` for. The server takes one request at a time and needs a moment between
+/// them, so this asks again until the answer is `want`, or gives the last one.
+priv fn refusal_of(p: Pairing, dir: str, want: str) -> str needs { std.sys.Fs, std.sys.Clock, Sys } {
+    let last = ""
+    for _ in 0..50u64 {
+        last = try {
+            let _ = fetch_node(p, dir, NODE_REQUIREMENT, { _ => {} })?
+            "installed"
+        } catch { SetupFailed { message } => message }
+        if last == want { return last }
+        std.time.sleep(std.time.millis(20))
+    }
+    last
+}
+
+/// Nothing downloaded may be left behind to run when a check fails.
+@timeout(ms: 30000)
+test "a download that fails a check is reported and deleted" {
+    provide { std.sys.Host, Sys } {
+        let dir = std.r#test.TempDir.with_prefix("silo-fetch")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let into = "${dir.path()}/Silo Node"
+        let server = serve(dir.path(), 48732, http("200 OK", "abc"))?
+        let mismatch = "The downloaded node doesn't match the one Admin named. Nothing was installed."
+        let wrong = refusal_of(local_pairing(48732, "00"), into, mismatch)
+        let digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        let unsigned = refusal_of(local_pairing(48732, digest), into, Untrusted.WrongSignature.message())
+        std.sys.IoChild.abort(move server)
+        assert wrong == mismatch
+        assert unsigned == Untrusted.WrongSignature.message()
+        assert std.sys.Fs.list(into)?.len() == 0
+    }
+}
+
+@timeout(ms: 20000)
+test "an expired pairing says to start again" {
+    provide { std.sys.Host, Sys } {
+        let dir = std.r#test.TempDir.with_prefix("silo-expired")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let server = serve(dir.path(), 48733, http("404 Not Found", "gone"))?
+        let expired = "This pairing has expired or was already used. Start Add a Mac again in Admin."
+        let why = refusal_of(local_pairing(48733, "00"), "${dir.path()}/into", expired)
+        std.sys.IoChild.abort(move server)
+        assert why == expired
+    }
+}

@@ -1,0 +1,116 @@
+/// Draws the panel, the setup window and the menu bar item in each state, light and dark, to PNG files
+/// in the folder given, without Screen Recording permission. A program of its own (`scripts/previews.sh`),
+/// so none of it ships in the app.
+namespace silo_node.previews
+
+pub extern service Draw {
+    @objc_class("NSAppearance") fn appearance_class() -> objc.ObjcClass;
+    @objc("appearanceNamed:") fn appearance(cls: objc.ObjcClass, name: silo_node.Obj) -> silo_node.Obj;
+    @objc("setAppearance:") fn set_appearance(o: silo_node.Obj, a: silo_node.Obj);
+    @objc_class("NSBitmapImageRep") fn bitmap_class() -> objc.ObjcClass;
+    @objc("initWithBitmapDataPlanes:pixelsWide:pixelsHigh:bitsPerSample:samplesPerPixel:hasAlpha:isPlanar:colorSpaceName:bytesPerRow:bitsPerPixel:")
+    fn bitmap(b: silo_node.Obj, planes: Option<silo_node.Obj>, w: i64, h: i64, bits: i64, samples: i64, alpha: bool, planar: bool, space: silo_node.Obj, row: i64, pixel: i64) -> silo_node.Obj;
+    @objc("setSize:") fn bitmap_size(b: silo_node.Obj, move s: objc.CgSize);
+    @objc_class("NSGraphicsContext") fn context_class() -> objc.ObjcClass;
+    @objc("graphicsContextWithBitmapImageRep:") fn context(cls: objc.ObjcClass, b: silo_node.Obj) -> silo_node.Obj;
+    @objc("displayRectIgnoringOpacity:inContext:") fn draw(v: silo_node.Obj, move r: objc.CgRect, context: silo_node.Obj);
+    @objc("representationUsingType:properties:") fn png(b: silo_node.Obj, kind: u64, options: silo_node.Obj) -> Option<silo_node.Obj>;
+    @objc("writeToFile:atomically:") fn write(d: silo_node.Obj, path: silo_node.Obj, atomically: bool) -> bool;
+    @objc_class("NSDictionary") fn dict_class() -> objc.ObjcClass;
+    @objc_class("NSRunLoop") fn loop_class() -> objc.ObjcClass;
+    @objc("currentRunLoop") fn run_loop(cls: objc.ObjcClass) -> silo_node.Obj;
+    @objc("runUntilDate:") fn run_until(l: silo_node.Obj, date: silo_node.Obj);
+}
+
+/// Lays `view` out in a borderless window of `look` and writes it at 2x, whatever the screen. Off screen,
+/// AppKit composites a label's text twice, so it comes out darker than on screen.
+priv fn shoot(view: silo_node.Obj, look: str, path: str) needs { silo_node.Main, Draw, std.sys.Stdio } {
+    let size = silo_node.Kit.fitting_size(view)
+    let frame = objc.CgRect.new(0.0, 0.0, size.width, size.height)
+    let window = silo_node.Kit.window_init(silo_node.Sys.alloc(silo_node.Kit.window_class()), frame, 0, 2, false)
+    silo_node.Kit.window_release(window, false)
+    let appearance = Draw.appearance(Draw.appearance_class(), silo_node.ns(look))
+    Draw.set_appearance(window, appearance)
+    silo_node.Kit.window_content(window, view)
+    silo_node.Kit.layout_now(view)
+    Draw.run_until(Draw.run_loop(Draw.loop_class()), silo_node.Kit.date_in(silo_node.Kit.date_class(), 0.1))
+    let rep = Draw.bitmap(silo_node.Sys.alloc(Draw.bitmap_class()), .None, (size.width * 2.0).to_i64(), (size.height * 2.0).to_i64(), 8, 4, true, false, silo_node.ns("NSDeviceRGBColorSpace"), 0, 0)
+    Draw.bitmap_size(rep, size)
+    Draw.draw(view, frame, Draw.context(Draw.context_class(), rep))
+    if Draw.png(rep, 4, silo_node.Sys.autorelease(silo_node.Sys.new(Draw.dict_class()))) is .Some(data) {
+        if !Draw.write(data, silo_node.ns(path), true) { std.sys.Stdio.eprintln("could not write $path") }
+    }
+    silo_node.Sys.release(rep)
+    silo_node.Sys.release(window)
+}
+
+/// Made-up states. Nothing here comes from a real server.
+priv fn sample(status: silo_node.Status) -> silo_node.Snapshot {
+    silo_node.Snapshot {
+        status: status.clone(), server: .Some("http://192.0.2.20:8096"), host: .Some("192.0.2.20"), build: .Some("8ecd5bb1"),
+        scratch_free: .Some(86_400_000_000), ffmpeg: .Some("Silo FFmpeg 8.1.3-silo4"),
+    }
+}
+
+priv fn snapshots() -> Vec<(str, silo_node.Snapshot)> {
+    let ready = silo_node.Snapshot { usage: .Some(silo_node.Usage { cpu: .Some(300), memory: 46_000_000 }), ..sample(.Running) }
+    let unreachable = silo_node.Wait { state: "failed", reason: .Some("unreachable") }
+    [
+        ("not-set-up", silo_node.Snapshot {}),
+        ("ready", ready.clone()),
+        ("shares-ready", silo_node.Snapshot { folders: .Some(silo_node.SharedFolders { count: 2 }), ..ready.clone() }),
+        ("share-missing", silo_node.Snapshot { folders: .Some(silo_node.SharedFolders { count: 2, missing: 1 }), ..ready.clone() }),
+        ("share-denied", silo_node.Snapshot { folders: .Some(silo_node.SharedFolders { count: 1, denied: 1 }), ..ready.clone() }),
+        ("converting", silo_node.Snapshot { jobs: silo_node.Jobs { video: 2, audio: 1 }, usage: .Some(silo_node.Usage { cpu: .Some(143_000), memory: 312_000_000 }), ..ready.clone() }),
+        ("waiting", sample(.Waiting(unreachable))),
+        ("not-responding", sample(.NotConnected)),
+        ("removed", sample(.KeyRejected)),
+    ]
+}
+
+priv fn setups() -> Vec<(str, silo_node.Setup)> {
+    let pairing = silo_node.Pairing { core: "http://192.0.2.20:8096", host: "192.0.2.20", https: false, id: "p1", sha256: "", pinned: true, raw: "" }
+    let base = "192.0.2.20"
+    [
+        ("empty", silo_node.Setup {}),
+        ("pasted", silo_node.Setup { pairing: .Some(pairing) }),
+        ("running", silo_node.Setup { server: base.clone(), phase: .Running(.Install), note: "Downloading Silo FFmpeg 8.1.3-silo4…" }),
+        ("done", silo_node.Setup { server: base.clone(), phase: .Succeeded("This Mac is now a Silo transcode node. Admin › Nodes shows it with VideoToolbox.") }),
+        ("waiting", silo_node.Setup { server: base.clone(), phase: .Waiting(silo_node.Wait { state: "failed", reason: .Some("unreachable") }) }),
+        ("failed", silo_node.Setup { server: base.clone(), phase: .Failed { text: "This pairing has expired or was already used. Start Add a Mac again in Admin.", at: .Download } }),
+    ]
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, silo_node.Main, Draw } {
+        let args = std.os.args()
+        if args.len() != 1 {
+            std.sys.Stdio.eprintln("usage: previews FOLDER")
+            return 2
+        }
+        let dir = args[0].clone()
+        std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => return 1 }
+        let _ = silo_node.Kit.app_policy(silo_node.the_app(), 1)
+        let target = silo_node.make_target()
+        for (look, name) in [("NSAppearanceNameAqua", "light"), ("NSAppearanceNameDarkAqua", "dark")] {
+            for (file, snapshot) in snapshots() {
+                silo_node.pooled() {
+                    let facts = silo_node.PanelFacts { chip: silo_node.chip_name(), version: "0.2.0", at_login: file == "ready" }
+                    shoot(silo_node.panel_view(snapshot, facts, target).view, look, "$dir/panel-$file-$name.png")
+                }
+            }
+            for (file, setup) in setups() {
+                silo_node.pooled() { shoot(silo_node.setup_view(setup, target).view, look, "$dir/setup-$file-$name.png") }
+            }
+            silo_node.pooled() {
+                let row = silo_node.line(24.0, false)
+                silo_node.Kit.stack_insets(row, silo_node.even(18.0, 6.0))
+                for mark in [silo_node.Mark.Dimmed, .Normal, .Attention] {
+                    silo_node.Kit.stack_add(row, silo_node.Kit.image_view(silo_node.Kit.image_view_class(), silo_node.bar_image(mark)))
+                }
+                shoot(row, look, "$dir/menubar-$name.png")
+            }
+        }
+        0
+    }
+}

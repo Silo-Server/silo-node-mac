@@ -1,0 +1,146 @@
+/// A pairing from Admin > Nodes > Add a Mac, copied as one line: `silo-pair:v1:<base64url JSON>`.
+/// The pasted Terminal command hands `silo node install --pair` the same text, so the app and the
+/// command share one format (silo-server design "Mac transcode node", §1).
+namespace silo_node
+
+pub const PAIRING_PREFIX: str = "silo-pair:v1:"
+
+/// The server address the Mac uses, the pairing's public ID, the SHA-256 of the node binary the
+/// server serves for it, and, for a direct address, the pin of the key the server presents over TLS.
+/// The digest and pin come from the admin page, not from the download, so a binary or server swapped
+/// on the network fails the check.
+pub struct Pairing {
+    pub core: str
+    /// The host in `core` as `NSURL` reads it, the parser the download uses too.
+    pub host: str
+    pub https: bool
+    pub id: str
+    pub sha256: str
+    pub pinned: bool
+    /// The text as given, written unchanged to the stdin of `silo node install --pair -`. It holds a
+    /// one-time secret, so never put it in arguments or logs.
+    pub raw: str
+}
+
+pub fn Pairing.parse(text: str) -> Option<Pairing> needs { Sys } {
+    let raw = text.trim()
+    if !raw.starts_with(PAIRING_PREFIX) { return .None }
+    let json = std.enc.base64_decode_vec_with(raw[PAIRING_PREFIX.len()..], .Url, .Lenient) catch {
+        std.Malformed { .. } => return .None
+    }
+    try {
+        let doc = std.json.Cursor.new(json)
+        let core = doc.field("core")?.as_str()?
+        let id = doc.field("id")?.as_str()?
+        let sha256 = doc.field("sha256")?.as_str()?.lower()
+        let secret = doc.field("secret")?.as_str()?
+        let pinned = (doc.opt_str("spki")? ?? "").len() > 0
+        if id.is_empty() || secret.is_empty() || sha256.len() != 64 || !std.enc.is_lower_hex(sha256) { return .None }
+        let .Some(url) = Address.parse(core) else { return .None }
+        if url.host.is_empty() || (url.scheme != "http" && url.scheme != "https") { return .None }
+        .Some(Pairing { core, https: url.scheme == "https", host: url.host, id, sha256, pinned, raw })
+    } catch { std.json.Bad { .. } => .None }
+}
+
+/// Plain HTTP with no pin: what the confirmation warns about.
+pub fn Pairing.is_unencrypted(p: Pairing) -> bool { !p.https && !p.pinned }
+
+/// A paired node the server has not put in service yet: its pairing state and the failure code of the
+/// server's last check of this Mac's address (silo-server `nodepairing`). The installer reports it when
+/// it stops waiting, and the node's health answer carries it until the server enables the node.
+@derive(Eq)
+pub struct Wait {
+    pub state: str
+    pub reason: Option<str>
+}
+
+/// The pairing ended without the server enabling the node; only a new pairing from Admin adds this
+/// Mac now.
+pub fn Wait.is_closed(w: Wait) -> bool { w.state == "expired" || w.state == "revoked" }
+
+pub fn Wait.explanation(w: Wait) -> str {
+    if w.state == "expired" { return "The pairing expired before the server reached this Mac. Start Add a Mac again in Admin." }
+    if w.state == "revoked" { return "The pairing was cancelled in Admin. Start Add a Mac again to add this Mac." }
+    let reason = if w.reason is .Some(r) { r.clone() } else { "" }
+    match reason {
+        "unreachable" => "The server can't reach this Mac. If the Mac's firewall is on, allow incoming connections for the Silo node, or choose custom addresses in Add a Mac."
+        "not_this_node" => "Something else answers at this Mac's address. Check the port, or choose custom addresses in Add a Mac."
+        "address_taken" => "Another node already uses this Mac's address."
+        "address_not_allowed" => "This Mac's address is outside the local network and Tailscale. Choose custom addresses in Add a Mac."
+        "no_videotoolbox" => "This Mac's FFmpeg did not pass the VideoToolbox check. The node log has the details."
+        "capabilities_unreadable" => "The server reached this Mac but couldn't read what it can do yet."
+        _ => "The server hasn't reached this Mac yet."
+    }
+}
+
+/// The steps the setup window lists, in order.
+@derive(Copy, Eq, Ord)
+pub enum Step { Download, Server, Pair, Install, Confirm }
+
+pub const STEPS: [Step; 5] = [.Download, .Server, .Pair, .Install, .Confirm]
+
+pub fn Step.title(s: Step) -> str {
+    match s {
+        .Download => "Download the Silo node"
+        .Server => "Check the server"
+        .Pair => "Pair with the server"
+        .Install => "Install and start the node"
+        .Confirm => "Wait for the server to reach this Mac"
+    }
+}
+
+/// One JSON progress line from `silo node install --json`.
+pub enum Progress {
+    /// The installer started a step the window lists.
+    Reached { step: Step }
+    /// A note for the running step, such as which FFmpeg it set up.
+    Note { text: str }
+    /// Installed, but the server has not enabled the node yet.
+    Unconfirmed { wait: Wait }
+    Done { text: str }
+}
+
+/// Reads one line. Anything that isn't a progress line the app knows is `None`: it is skipped, not
+/// shown, and never ends the setup.
+pub fn parse_progress(line: str) -> Option<Progress> {
+    try {
+        let doc = std.json.Cursor.new(line)
+        let step = doc.field("step")?.as_str()?
+        let text = doc.field("message")?.as_str()?
+        match step {
+            "server" => .Some(.Reached(.Server))
+            "redeem" => .Some(.Reached(.Pair))
+            "install" => .Some(.Reached(.Install))
+            "confirm" => .Some(.Reached(.Confirm))
+            "log" => .Some(.Note(text))
+            "unconfirmed" => .Some(.Unconfirmed(Wait { state: doc.str_or("state", "")?, reason: doc.opt_str("reason")? }))
+            "done" => .Some(.Done(text))
+            _ => .None
+        }
+    } catch { std.json.Bad { .. } => .None }
+}
+
+/// The installer's errors are Go errors, lowercase and written for a terminal.
+pub fn installer_error(text: str) -> str {
+    let plain = text.replace("silo node: ", "")
+    if plain.is_empty() { return plain }
+    let c = plain.byte(0)
+    if c < 'a' || c > 'z' { return plain }
+    let first = plain[..1].upper()
+    "$first${plain[1..]}"
+}
+
+/// The last `limit` bytes of `text`; when that cuts, the result starts at a line.
+pub fn tail_lines(text: [u8], limit: u64) -> str {
+    let from: u64 = 0
+    if text.len() > limit {
+        from = text.len() - limit
+        for i in from..text.len() {
+            if text[i] == '\n' {
+                from = i + 1
+                break
+            }
+        }
+    }
+    std.text.from_utf8_lossy(text[from..]).trim()
+}

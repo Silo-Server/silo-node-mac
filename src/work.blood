@@ -1,0 +1,172 @@
+/// The two background tasks. One watches the node; the other pairs and removes it, which can take
+/// minutes, so watching goes on meanwhile. Neither can reach AppKit: they send `News` to the main loop.
+namespace silo_node
+
+@derive(Copy)
+pub enum NodeAsk { Look { usage: bool }, Start, Restart }
+
+pub enum SetupAsk { Pair { pairing: Pairing }, Remove }
+
+pub enum News {
+    Seen { snapshot: Snapshot }
+    Setup { phase: Phase }
+    Note { text: str }
+    /// The node is gone, or `problem` says why not.
+    Removed { problem: Option<str> }
+}
+
+priv fn tell(news: std.sync.Channel<News>, move item: News) needs { Sys } {
+    let _ = news.try_send(move item)
+    wake()
+}
+
+/// One reading of the node. launchctl runs only when health does not answer, to tell a stopped node
+/// from one that is starting.
+pub fn look(i: Install, mut sampler: Sampler, usage: bool) -> Snapshot needs { std.sys.Fs, std.sys.Process, Sys } {
+    if !i.is_installed() {
+        sampler = Sampler {}
+        return Snapshot {}
+    }
+    let env = i.environment()
+    let s = Snapshot { status: .NotConnected, server: env.get_cloned("SILO_CORE_URL"), ffmpeg: i.ffmpeg_name() }
+    if s.server is .Some(server) {
+        if Address.parse(server) is .Some(a) { if !a.host.is_empty() { s.host = .Some(a.host) } }
+    }
+    let answer: Option<Health> = try {
+        let reply = get("http://127.0.0.1:${port_in(env)}/api/v1/health", 2.0)?
+        if reply.status == 200 { .Some(parse_health(reply.body)?) } else { .None }
+    } catch {
+        NoAnswer { .. } => .None
+        std.json.Bad { .. } => .None
+    }
+    if answer is .Some(h) {
+        s.status = h.status.clone()
+        s.build = h.build.clone()
+        s.jobs = h.jobs
+        s.scratch_free = h.scratch_free
+        s.folders = h.folders
+    } else if !node_is_running() {
+        s.status = .Stopped
+    }
+    if usage { s.usage = sampler.sample(i.binary, std.perf.now_ns()) } else { sampler = Sampler {} }
+    s
+}
+
+pub fn watch_node(i: Install, asks: std.sync.Channel<NodeAsk>, news: std.sync.Channel<News>) needs { std.sys.Fs, std.sys.Process, Sys } {
+    let sampler = Sampler {}
+    let usage = false
+    while (try asks.recv()).ok() is .Some(ask) {
+        pooled() {
+            match ask {
+                .Look(wanted) => usage = wanted
+                .Start => { let _ = start_node(i) }
+                .Restart => { let _ = restart_node(i) }
+            }
+            tell(news, .Seen(look(i, mut sampler, usage)))
+        }
+    }
+}
+
+@derive(Eq, Show)
+pub struct SetupFailed { pub message: str }
+
+/// Downloads the node binary the server serves for `p` into `dir` and checks it against the digest in
+/// the pairing text and Silo's code signature. With a pinned server the download uses plain HTTP on the
+/// same port: the digest from Admin, not the connection, is what proves the file.
+pub fn fetch_node(p: Pairing, dir: str, rule: str, note: str -> () from { note }) -> str needs { std.sys.Fs, Sys } fails { SetupFailed } {
+    let .Some(base) = url_join(p.core, "api/v2/node-pairings/${p.id}/binary") else { fail SetupFailed { message: "The server's address isn't valid." } }
+    let url = "$base?sha256=${p.sha256}"
+    if p.pinned && p.https { url = "http${url["https".len()..]}" }
+
+    let fresh = "$dir/silo.download"
+    let binary = "$dir/silo"
+    std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => fail SetupFailed { message: "The download could not be saved on this Mac." } }
+    std.sys.Fs.remove(fresh) catch { std.sys.IoError { .. } => {} }
+    errdefer discard(fresh)
+    let status = download(url, fresh) catch { NoAnswer { message } => fail SetupFailed { message } }
+    if status != 200 {
+        fail SetupFailed { message: match status {
+            409 => "The server is on another build now. Copy the pairing text again from Admin."
+            404 => "This pairing has expired or was already used. Start Add a Mac again in Admin."
+            _ => "The server answered $status."
+        } }
+    }
+    note("Checking the download…")
+    if sha256_file(fresh) != .Some(p.sha256.clone()) {
+        fail SetupFailed { message: "The downloaded node doesn't match the one Admin named. Nothing was installed." }
+    }
+    note("Checking Silo's signature…")
+    verify_signature(fresh, rule, true) catch { why => fail SetupFailed { message: why.message() } }
+    if !make_runnable(fresh) { fail SetupFailed { message: "The download could not be saved on this Mac." } }
+    std.sys.Fs.rename(fresh, binary) catch { std.sys.IoError { .. } => fail SetupFailed { message: "The download could not be saved on this Mac." } }
+    binary
+}
+
+priv fn discard(path: str) needs { std.sys.Fs } {
+    std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => {} }
+}
+
+/// What the installer has said so far.
+priv struct Heard {
+    step: Step = .Download
+    wait: Option<Wait> = .None
+    done: str = "This Mac is now a Silo transcode node."
+}
+
+/// Where the installer's end leaves setup. It exits with an error for a person at a terminal while the
+/// server has not enabled the node; the install itself worked, so that is a wait, not a failure.
+priv fn verdict(heard: Heard, ended: Finished) -> Phase {
+    if heard.wait is .Some(w) { return .Waiting(w.clone()) }
+    if ended.exit == std.sys.Exit.Code(0) { return .Succeeded(heard.done.clone()) }
+    .Failed {
+        text: if ended.errors.is_empty() { "The installer stopped with an error." } else { installer_error(ended.errors) },
+        at: heard.step,
+    }
+}
+
+/// Runs the installer at `binary`, which does everything after the download. `tell` hears each step.
+pub fn install_node(binary: str, raw: str, tell: (move News) -> () from { tell }) -> Phase needs { std.sys.Process } {
+    let heard = Heard {}
+    let ended = try {
+        run_streaming(binary, INSTALLER_ARGS, raw, mut heard) { h, move text =>
+            match parse_progress(text) {
+                .Some(.Reached(next)) => {
+                    h.step = next
+                    tell(.Setup(.Running(next)))
+                }
+                .Some(.Note(text)) => tell(.Note(text.clone()))
+                .Some(.Unconfirmed(w)) => h.wait = .Some(w.clone())
+                .Some(.Done(text)) => h.done = text.clone()
+                .None => {}
+            }
+        }?
+    } catch {
+        std.sys.IoError { .. } => return .Failed { text: "The installer could not be run on this Mac.", at: heard.step }
+    }
+    verdict(heard, ended)
+}
+
+/// Pairs this Mac: downloads and checks the node binary, then runs its installer.
+priv fn pair(p: Pairing, dir: str, news: std.sync.Channel<News>) needs { std.sys.Fs, std.sys.Process, Sys } {
+    tell(news, .Setup(.Running(.Download)))
+    let binary = fetch_node(p, dir, NODE_REQUIREMENT, { text => tell(news, .Note(text.clone())) }) catch {
+        SetupFailed { message } => {
+            tell(news, .Setup(.Failed { text: installer_error(message), at: .Download }))
+            return
+        }
+    }
+    // The installer copies the binary into the node's own directory; a retry downloads it again.
+    defer discard(binary)
+    tell(news, .Setup(install_node(binary, p.raw) { move item => tell(news, move item) }))
+}
+
+pub fn run_setup(i: Install, dir: str, asks: std.sync.Channel<SetupAsk>, news: std.sync.Channel<News>) needs { std.sys.Fs, std.sys.Process, Sys } {
+    while (try asks.recv()).ok() is .Some(ask) {
+        pooled() {
+            match ask {
+                .Pair(pairing) => pair(pairing, dir, news)
+                .Remove => tell(news, .Removed(uninstall_node(i)))
+            }
+        }
+    }
+}

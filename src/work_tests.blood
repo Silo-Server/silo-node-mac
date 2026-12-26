@@ -1,0 +1,45 @@
+namespace silo_node
+
+/// Runs `script` in place of the installer: where setup ends, and the steps it went through.
+priv fn install_with(script: str) -> (Phase, Vec<Step>) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let dir = std.r#test.TempDir.with_prefix("silo-install")?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let program = "${dir.path()}/silo"
+    std.sys.write_text(program, "#!/bin/sh\n$script\n")?
+    let _ = std.sys.Process.run(std.sys.Command { args: ["755", program.clone()], ..std.sys.command("/bin/chmod") })?
+    let news: std.sync.Channel<News> = std.sync.Channel.unbounded()
+    let phase = install_node(program, "silo-pair:v1:x") { move item => { let _ = news.try_send(move item) } }
+    let steps: Vec<Step> = []
+    while news.try_recv() is .Ok(item) {
+        if item is .Setup(.Running(step)) { steps.push(step) }
+    }
+    std.sync.Channel.release(move news)
+    (move phase, move steps)
+}
+
+@timeout(ms: 20000)
+test "an install that works ends with the installer's own words" {
+    provide { std.sys.Host } {
+        let (phase, steps) = install_with("read text; for s in server redeem install confirm; do echo \"{\\\"step\\\":\\\"$$s\\\",\\\"message\\\":\\\"m\\\"}\"; done; echo '{\"step\":\"done\",\"message\":\"Ready.\"}'")?
+        assert steps == [Step.Server, .Pair, .Install, .Confirm]
+        assert phase == Phase.Succeeded("Ready.")
+    }
+}
+
+/// The installer exits 1 while the server has not enabled the node. That must read as waiting: the
+/// node is installed, and trying again would pair it twice.
+@timeout(ms: 20000)
+test "an unconfirmed install is a wait, not a failure" {
+    provide { std.sys.Host } {
+        let (phase, _) = install_with("echo '{\"step\":\"unconfirmed\",\"message\":\"m\",\"state\":\"failed\",\"reason\":\"unreachable\"}'; echo 'silo node: not confirmed' >&2; exit 1")?
+        assert phase == Phase.Waiting(Wait { state: "failed", reason: .Some("unreachable") })
+    }
+}
+
+@timeout(ms: 20000)
+test "a failed install names the step and the installer's reason" {
+    provide { std.sys.Host } {
+        let (phase, _) = install_with("echo '{\"step\":\"redeem\",\"message\":\"m\"}'; echo 'silo node: the server refused the pairing' >&2; exit 1")?
+        assert phase == Phase.Failed { text: "The server refused the pairing", at: .Pair }
+    }
+}

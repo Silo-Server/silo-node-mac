@@ -3,7 +3,7 @@
 # into a signed, notarized, and stapled DMG, and writes a SHA-256 checksum
 # for macOS (Apple Silicon).
 #
-# Run on macOS with Xcode 16+, XcodeGen, and a Developer ID Application
+# Run on macOS with Xcode 16+, Blood, and a Developer ID Application
 # certificate in the active or --keychain keychain.
 #
 # Notarization uses either:
@@ -180,30 +180,9 @@ out_dir="$(cd "$out_dir" && pwd)"
 tmp_dir="$(mktemp -d)"
 trap 'rm -rf "$tmp_dir"' EXIT
 
-archive_path="${tmp_dir}/SiloNode.xcarchive"
-derived_data="${tmp_dir}/DerivedData"
-
 cd "$repo_root"
-xcodegen generate --quiet
-
-xcodebuild archive \
-  -project SiloNode.xcodeproj \
-  -scheme SiloNode \
-  -configuration Release \
-  -derivedDataPath "$derived_data" \
-  -archivePath "$archive_path" \
-  -destination 'generic/platform=macOS' \
-  MARKETING_VERSION="$marketing_version" \
-  CURRENT_PROJECT_VERSION="$build_number" \
-  CODE_SIGN_STYLE=Manual \
-  CODE_SIGN_IDENTITY="-" \
-  DEVELOPMENT_TEAM=""
-
-app_src="${archive_path}/Products/Applications/Silo Node.app"
-if [[ ! -d "$app_src" ]]; then
-  echo "Archived app not found at ${app_src}." >&2
-  exit 1
-fi
+scripts/build.sh --version "$marketing_version" --build-number "$build_number"
+app_src="${repo_root}/build/Silo Node.app"
 
 stage_dir="${tmp_dir}/dmg-stage"
 mkdir -p "$stage_dir"
@@ -224,8 +203,9 @@ if [[ "$actual_version" != "$marketing_version" || "$actual_build" != "$build_nu
   echo "Info.plist version mismatch: got ${actual_version} (${actual_build}), want ${marketing_version} (${build_number})." >&2
   exit 1
 fi
-if [[ "$actual_minos" != "15.0" ]]; then
-  echo "Info.plist LSMinimumSystemVersion mismatch: got ${actual_minos}, want 15.0." >&2
+binary_minos="$(vtool -show-build "${app_path}/Contents/MacOS/Silo Node" | awk '$1 == "minos" { print $2 }')"
+if [[ "$actual_minos" != "15.0" || "$binary_minos" != "15.0" ]]; then
+  echo "Minimum macOS mismatch: Info.plist says ${actual_minos}, the binary ${binary_minos}, want 15.0." >&2
   exit 1
 fi
 
@@ -234,7 +214,6 @@ codesign_args=(
   --sign "$identity"
   --options runtime
   --timestamp
-  --entitlements "${repo_root}/Sources/SiloNode/SiloNode.entitlements"
 )
 if [[ -n "$keychain" ]]; then
   codesign_args+=(--keychain "$keychain")

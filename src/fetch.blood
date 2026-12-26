@@ -1,0 +1,104 @@
+/// HTTP through `NSURLSession`: macOS checks certificates and applies the Mac's proxy settings.
+/// Calls wait for the answer, so they run on background tasks only.
+namespace silo_node
+
+/// Why a request got no answer, in macOS's own words.
+@derive(Eq, Show)
+pub struct NoAnswer { pub message: str }
+
+pub struct Reply { pub status: i64, pub body: str }
+
+const WAIT_FOREVER: u64 = std.u64.MAX
+const UTF8: u64 = 4
+
+/// One request: its delegate, which holds what arrives, and the semaphore its end signals.
+@derive(Copy)
+priv struct Fetch { delegate: Obj, session: Obj, ready: Obj }
+
+/// Part of the body arrived.
+@c_fn("silo_node_fetch_data")
+pub fn on_fetch_data(this: Obj, cmd: objc.ObjcSel, session: Option<Obj>, task: Option<Obj>, data: Option<Obj>) {
+    provide { Sys } {
+        let .Some(part) = data else { return }
+        if Sys.attached(this, sel(c"siloBody")) is .Some(body) { Sys.body_add(body, part) }
+    }
+}
+
+/// A download is complete. macOS deletes its file when this returns, so it is moved now.
+@c_fn("silo_node_fetch_file")
+pub fn on_fetch_file(this: Obj, cmd: objc.ObjcSel, session: Option<Obj>, task: Option<Obj>, file: Option<Obj>) {
+    provide { Sys } {
+        let .Some(from) = file else { return }
+        let .Some(to) = Sys.attached(this, sel(c"siloPlace")) else { return }
+        if !Sys.files_move(Sys.files(Sys.files_class()), from, to, .None) {
+            keep_with(this, c"siloProblem", ns("The download could not be saved on this Mac."))
+        }
+    }
+}
+
+/// The request ended, with `error` when it got no answer.
+@c_fn("silo_node_fetch_end")
+pub fn on_fetch_end(this: Obj, cmd: objc.ObjcSel, session: Option<Obj>, task: Option<Obj>, error: Option<Obj>) {
+    provide { Sys } {
+        if error is .Some(e) { keep_with(this, c"siloProblem", ns(text_of(Sys.error_text(e)))) }
+        if Sys.attached(this, sel(c"siloReady")) is .Some(ready) { let _ = Sys.semaphore_signal(ready) }
+    }
+}
+
+/// The delegate's class. `main` makes it before the background tasks start, so they never race to.
+pub fn fetch_class() -> objc.ObjcClass needs { Sys } {
+    if Sys.class_named(c"SiloNodeFetch") is .Some(made) { return made }
+    let .Some(new) = Sys.class_new(Sys.object_class(), c"SiloNodeFetch", 0) else { return Sys.object_class() }
+    let _ = Sys.class_fetch(new, sel(c"URLSession:dataTask:didReceiveData:"), Sys.fetch_data_cb(), c"v@:@@@")
+    let _ = Sys.class_fetch(new, sel(c"URLSession:downloadTask:didFinishDownloadingToURL:"), Sys.fetch_file_cb(), c"v@:@@@")
+    let _ = Sys.class_fetch(new, sel(c"URLSession:task:didCompleteWithError:"), Sys.fetch_end_cb(), c"v@:@@@")
+    Sys.class_done(new)
+    new
+}
+
+/// A session of its own for one request, with no cache and no stored cookies.
+priv fn open_fetch(timeout: f64) -> Fetch needs { Sys } {
+    let config = Sys.config_ephemeral(Sys.config_class())
+    Sys.config_cache(config, .None)
+    Sys.config_connections(config, 1)
+    Sys.config_timeout(config, timeout)
+    let delegate = Sys.autorelease(Sys.new(fetch_class()))
+    let ready = Sys.autorelease(Sys.semaphore(0))
+    keep_with(delegate, c"siloReady", ready)
+    Fetch { delegate, ready, session: Sys.session_new(Sys.session_class(), config, delegate, .None) }
+}
+
+/// Starts `task`, waits for its end and answers the HTTP status.
+priv fn finish(f: Fetch, task: Obj) -> i64 needs { Sys } fails { NoAnswer } {
+    Sys.task_resume(task)
+    let _ = Sys.semaphore_wait(f.ready, WAIT_FOREVER)
+    if Sys.attached(f.delegate, sel(c"siloProblem")) is .Some(problem) { fail NoAnswer { message: text_of(.Some(problem)) } }
+    let .Some(response) = Sys.task_response(task) else { fail NoAnswer { message: "The server didn't answer." } }
+    Sys.status_code(response)
+}
+
+pub fn get(url: str, timeout: f64) -> Reply needs { Sys } fails { NoAnswer } {
+    pooled() {
+        let .Some(target) = Sys.url_new(Sys.url_class(), ns(url)) else { fail NoAnswer { message: "The address isn't valid." } }
+        let f = open_fetch(timeout)
+        defer Sys.session_finish(f.session)
+        let body = Sys.autorelease(Sys.new(Sys.body_class()))
+        keep_with(f.delegate, c"siloBody", body)
+        let status = finish(f, Sys.data_task(f.session, target))?
+        let text = Sys.string_from_data(Sys.alloc(Sys.string_class()), body, UTF8)
+        let out = Reply { status, body: text_of(text) }
+        if text is .Some(o) { Sys.release(o) }
+        out
+    }?
+}
+
+/// Downloads `url` to the file `to`, which must not exist, and answers the HTTP status.
+pub fn download(url: str, to: str) -> i64 needs { Sys } fails { NoAnswer } {
+    pooled() {
+        let .Some(target) = Sys.url_new(Sys.url_class(), ns(url)) else { fail NoAnswer { message: "The address isn't valid." } }
+        let f = open_fetch(60.0)
+        defer Sys.session_finish(f.session)
+        keep_with(f.delegate, c"siloPlace", Sys.url_file(Sys.url_class(), ns(to)))
+        finish(f, Sys.download_task(f.session, target))?
+    }?
+}

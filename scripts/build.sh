@@ -1,10 +1,30 @@
 #!/usr/bin/env bash
-# Generates the Xcode project and builds Silo Node (ad hoc signed).
-# Usage: scripts/build.sh [Debug|Release]   Needs Xcode 16+ and XcodeGen.
+# Builds build/Silo Node.app, signed ad hoc with hardened runtime.
+# Usage: scripts/build.sh [--dev] [--version X.Y.Z] [--build-number N]   Needs Xcode 16+ and Blood.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-configuration="${1:-Debug}"
-xcodegen generate --quiet
-xcodebuild -project SiloNode.xcodeproj -scheme SiloNode -configuration "$configuration" \
-    -derivedDataPath build -destination 'platform=macOS' build
-echo "Built: build/Build/Products/$configuration/Silo Node.app"
+version="$(sed -n 's/^    version: "\(.*\)"$/\1/p' package.blood)"
+number=1
+mode=()
+while (($# > 0)); do
+  case "$1" in
+    --dev) mode=(--dev); shift ;;
+    --version) version="${2:?--version needs a value}"; shift 2 ;;
+    --build-number) number="${2:?--build-number needs a value}"; shift 2 ;;
+    *) echo "unknown option: $1" >&2; exit 2 ;;
+  esac
+done
+
+app="build/Silo Node.app"
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+export MACOSX_DEPLOYMENT_TARGET=15.0
+blood build silo_node.main ${mode[@]+"${mode[@]}"} -o "$app/Contents/MacOS/Silo Node"
+xcrun actool Resources/Assets.xcassets --compile "$app/Contents/Resources" --platform macosx \
+  --minimum-deployment-target 15.0 --app-icon AppIcon --output-partial-info-plist build/icon.plist >/dev/null
+cp Resources/Info.plist "$app/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Merge build/icon.plist" "$app/Contents/Info.plist" >/dev/null
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" -c "Set :CFBundleVersion $number" "$app/Contents/Info.plist"
+plutil -lint -s "$app/Contents/Info.plist"
+codesign --force --sign - --options runtime "$app"
+echo "Built: $app ($version, build $number)"

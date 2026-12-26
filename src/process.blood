@@ -1,0 +1,99 @@
+/// The programs the app runs: launchctl for the node's per-user LaunchAgent, and the node's own
+/// installer. The Go installer creates and replaces the agent; the app only asks about it and
+/// restarts it.
+namespace silo_node
+
+priv fn run(program: str, args: Vec<str>) -> Option<std.sys.Output> needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    try { .Some(std.sys.Process.run_status(cmd)?) } catch { std.sys.IoError { .. } => .None }
+}
+
+priv fn launchctl(args: Vec<str>) -> bool needs { std.sys.Process } {
+    let .Some(out) = run("/bin/launchctl", args) else { return false }
+    out.status == std.sys.Exit.Code(0)
+}
+
+priv fn domain() -> str needs { Sys } { "gui/${Sys.getuid()}" }
+
+/// Whether launchd has a running process for the node.
+pub fn node_is_running() -> bool needs { std.sys.Process, Sys } {
+    let .Some(out) = run("/bin/launchctl", ["print", "${domain()}/$LAUNCHD_LABEL"]) else { return false }
+    out.status == std.sys.Exit.Code(0) && out.stdout.contains("state = running")
+}
+
+/// Starts the node, loading its agent first when launchd does not have it (after a `launchctl bootout`,
+/// say).
+pub fn start_node(i: Install) -> bool needs { std.sys.Process, Sys } {
+    let job = "${domain()}/$LAUNCHD_LABEL"
+    if launchctl(["kickstart", job.clone()]) { return true }
+    let _ = launchctl(["bootstrap", domain(), i.plist.clone()])
+    launchctl(["kickstart", job])
+}
+
+/// Stops the node and starts it again at once. Its streams end, so callers ask first when it has jobs.
+pub fn restart_node(i: Install) -> bool needs { std.sys.Process, Sys } {
+    if launchctl(["kickstart", "-k", "${domain()}/$LAUNCHD_LABEL"]) { return true }
+    start_node(i)
+}
+
+/// Drains and removes the node with `silo node uninstall`. `Some` is what went wrong.
+pub fn uninstall_node(i: Install) -> Option<str> needs { std.sys.Process } {
+    let hint = "Run \"silo node uninstall\" in Terminal to see why."
+    let .Some(out) = run(i.binary, ["node", "uninstall"]) else { return .Some(hint) }
+    if out.status == std.sys.Exit.Code(0) { return .None }
+    let detail = out.stderr.trim()
+    .Some(if detail.is_empty() { hint } else { detail.clone() })
+}
+
+/// The installer's arguments. The pairing text holds a one-time secret, so it goes on stdin: any
+/// account on the Mac can read a process's arguments and could redeem the pairing first.
+pub const INSTALLER_ARGS: [str; 5] = ["node", "install", "--pair", "-", "--json"]
+
+/// How much of the installer's error output a failure shows.
+const ERROR_TAIL: u64 = 8192
+
+pub struct Finished { pub exit: std.sys.Exit, pub errors: str }
+
+/// Feeds `input` to `child` and hands its stdout to `line`, then answers the end of its stderr.
+priv fn converse<S>(mut child: std.sys.IoChild, input: str, mut state: S, line: (mut S, move str) -> () from { line }) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    child.write_all("$input\n") catch { std.sys.IoError { .. } => {} }
+    child.close_stdin()
+
+    let pending = std.bytes.Bytes.new()
+    loop {
+        let n = child.read_stdout_some(mut pending)?
+        let start: u64 = 0
+        for i in 0..pending.len() {
+            if pending.view_of()[i] == '\n' {
+                line(mut state, std.text.from_utf8_lossy(pending.view_of()[start..i]))
+                start = i + 1
+            }
+        }
+        let rest = std.bytes.Bytes.new()
+        rest.push_bytes(pending.view_of()[start..])
+        pending = move rest
+        if n == 0 { break }
+    }
+    if pending.len() > 0 { line(mut state, std.text.from_utf8_lossy(pending.view_of())) }
+
+    let errors = std.bytes.Bytes.new()
+    while child.read_stderr_some(mut errors)? > 0 {}
+    tail_lines(errors.view_of(), ERROR_TAIL)
+}
+
+/// Runs `program` with `input` and a newline on its stdin, then closes it, and hands each line of its
+/// stdout to `line` as it arrives, along with `state`. Reading stdout also drains stderr, so a child that writes more than
+/// a pipe holds never blocks. A child that exits early only fails the write; its exit status and
+/// stderr then say what went wrong.
+pub fn run_streaming<S>(program: str, args: [str], input: str, mut state: S, line: (mut S, move str) -> () from { line }) -> Finished needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    let child = std.sys.spawn_io(cmd, .piped())?
+    let errors = converse(mut child, input, mut state, line) catch { e => {
+        std.sys.IoChild.abort(move child)
+        fail e
+    } }
+    let exit = std.sys.IoChild.close_exit(move child)?
+    Finished { exit, errors }
+}

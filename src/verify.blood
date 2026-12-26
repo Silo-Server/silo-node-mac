@@ -1,0 +1,78 @@
+/// Checks on a downloaded node binary before the app runs it: its SHA-256 and its Apple signature,
+/// both computed by macOS (CommonCrypto and Security).
+namespace silo_node
+
+/// Requires a Developer ID Application signature (`1.2.840.113635.100.6.1.13`) from the Developer ID CA
+/// (`1.2.840.113635.100.6.2.6`), Silo Media L.L.C.'s Team ID, and the identifier the server's release
+/// build gives `silo-darwin-arm64`.
+pub const NODE_REQUIREMENT: str = "anchor apple generic and identifier \"org.siloserver.node.agent\" and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = \"298TA5KFL8\""
+
+@derive(Copy, Eq, Show)
+pub enum Untrusted {
+    /// The file can't be read as signed code.
+    Unreadable
+    /// macOS did not accept the requirement text.
+    BadRequirement
+    /// Not signed as the requirement asks, or changed since it was signed.
+    WrongSignature
+    /// Signed, but without hardened runtime.
+    NoHardenedRuntime
+}
+
+pub fn Untrusted.message(u: Untrusted) -> str {
+    match u {
+        .Unreadable => "The downloaded node could not be inspected for a code signature. Nothing was installed."
+        .BadRequirement => "The code signature check could not be configured. Nothing was installed."
+        .WrongSignature => "The downloaded node isn't signed with Silo's Developer ID. Nothing was installed. Update your Silo server to an official signed release, or pair from Terminal if you built the server from source."
+        .NoHardenedRuntime => "The downloaded node isn't signed with hardened runtime enabled. Nothing was installed."
+    }
+}
+
+/// `kSecCSCheckAllArchitectures | kSecCSStrictValidate`
+const CHECK_STRICT: u32 = 17
+/// `kSecCSSigningInformation`
+const SIGNING_INFO: u32 = 2
+/// `kSecCodeSignatureRuntime`
+const RUNTIME_FLAG: u32 = 0x10000
+
+/// Validates `path` strictly against `rule`, and for hardened runtime when `hardened`.
+pub fn verify_signature(path: str, rule: str, hardened: bool) needs { Sys } fails { Untrusted } {
+    pooled() {
+        let made: Option<Obj> = .None
+        let _ = Sys.code_create(Sys.url_file(Sys.url_class(), ns(path)), 0, mut made)
+        let .Some(code) = made else { fail Untrusted.Unreadable }
+        defer Sys.release(code)
+
+        let parsed: Option<Obj> = .None
+        let _ = Sys.requirement(ns(rule), 0, mut parsed)
+        // A missing requirement would make the check below accept any valid signature.
+        let .Some(required) = parsed else { fail Untrusted.BadRequirement }
+        defer Sys.release(required)
+
+        if Sys.code_check(code, CHECK_STRICT, .Some(required), .None) != 0 { fail Untrusted.WrongSignature }
+        if !hardened { return }
+
+        let info: Option<Obj> = .None
+        let _ = Sys.code_info(code, SIGNING_INFO, mut info)
+        let .Some(details) = info else { fail Untrusted.NoHardenedRuntime }
+        defer Sys.release(details)
+        // `kSecCodeInfoFlags` is the string "flags".
+        let .Some(flags) = Sys.dict_get(details, ns("flags")) else { fail Untrusted.NoHardenedRuntime }
+        if (Sys.number_u32(flags) & RUNTIME_FLAG) == 0 { fail Untrusted.NoHardenedRuntime }
+    }?
+}
+
+/// The SHA-256 of the file at `path` in lowercase hex, or `None` when it can't be read, is empty, or is
+/// 4 GB or larger. The file is mapped, not copied into memory.
+pub fn sha256_file(path: str) -> Option<str> needs { Sys } {
+    pooled() {
+        let .Some(data) = Sys.data_mapped(Sys.data_class(), ns(path), 1, .None) else { return .None }
+        let len = Sys.data_length(data)
+        let .Some(bytes) = Sys.data_bytes(data) else { return .None }
+        if len == 0 || len > std.u32.MAX.to_u64() { return .None }
+        let state = ShaState { words: [0; 26] }
+        let digest: [u8; 32] = [0; 32]
+        let ok = Sys.sha_init(mut state) == 1 && Sys.sha_update(mut state, bytes, len.to_u32()) == 1 && Sys.sha_final(mut digest, mut state) == 1
+        if ok { .Some(std.enc.hex_32(digest)) } else { .None }
+    }
+}

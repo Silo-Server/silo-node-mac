@@ -1,0 +1,504 @@
+/// The AppKit calls, all on the main thread, and the classes AppKit calls back.
+///
+/// A callback only adds an `Act` to a queue and wakes the main loop, which does the work. So the app's
+/// state lives in the main loop and nothing here needs to reach it.
+namespace silo_node
+
+@derive(Copy)
+@repr(C) pub struct Insets { pub top: f64, pub left: f64, pub bottom: f64, pub right: f64 }
+
+pub extern service Kit {
+    // Classes the app defines.
+    fn class_act(cls: objc.ObjcClass, sel: objc.ObjcSel, imp: std.ffi.CFn<fn(Obj, objc.ObjcSel, Option<Obj>) -> ()>, types: std.ffi.CStr) -> bool = "class_addMethod";
+    fn class_reopen(cls: objc.ObjcClass, sel: objc.ObjcSel, imp: std.ffi.CFn<fn(Obj, objc.ObjcSel, Option<Obj>, bool) -> bool>, types: std.ffi.CStr) -> bool = "class_addMethod";
+    @c_symbol("silo_node_act") fn act_cb() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Option<Obj>) -> ()>;
+    @c_symbol("silo_node_panel_closed") fn panel_closed_cb() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Option<Obj>) -> ()>;
+    @c_symbol("silo_node_setup_closed") fn setup_closed_cb() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Option<Obj>) -> ()>;
+    @c_symbol("silo_node_text_changed") fn text_changed_cb() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Option<Obj>) -> ()>;
+    @c_symbol("silo_node_reopen") fn reopen_cb() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Option<Obj>, bool) -> bool>;
+    @c_symbol("silo_node_row_enter") fn row_enter_cb() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Option<Obj>) -> ()>;
+    @c_symbol("silo_node_row_exit") fn row_exit_cb() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Option<Obj>) -> ()>;
+    @objc_class("NSNumber") fn number_class() -> objc.ObjcClass;
+    @objc("numberWithLongLong:") fn number(cls: objc.ObjcClass, n: i64) -> Obj;
+    @objc("longLongValue") fn number_i64(n: Obj) -> i64;
+    @objc("removeAllObjects") fn array_clear(a: Obj);
+
+    // The app and its events.
+    @objc_class("NSApplication") fn app_class() -> objc.ObjcClass;
+    @objc("sharedApplication") fn app(cls: objc.ObjcClass) -> Obj;
+    @objc("setActivationPolicy:") fn app_policy(app: Obj, policy: i64) -> bool;
+    @objc("setDelegate:") fn set_delegate(o: Obj, delegate: Option<Obj>);
+    @objc("setMainMenu:") fn app_menu(app: Obj, menu: Obj);
+    @objc("finishLaunching") fn app_launch(app: Obj);
+    @objc("activate") fn app_activate(app: Obj);
+    @objc("terminate:") fn app_quit(app: Obj, sender: Option<Obj>);
+    @objc("nextEventMatchingMask:untilDate:inMode:dequeue:") fn next_event(app: Obj, mask: u64, until: Obj, mode: Obj, dequeue: bool) -> Option<Obj>;
+    @objc("sendEvent:") fn send_event(app: Obj, event: Obj);
+    @objc("updateWindows") fn update_windows(app: Obj);
+    @objc("applicationIconImage") fn app_icon(app: Obj) -> Option<Obj>;
+    @objc_class("NSDate") fn date_class() -> objc.ObjcClass;
+    @objc("dateWithTimeIntervalSinceNow:") fn date_in(cls: objc.ObjcClass, seconds: f64) -> Obj;
+    @objc_class("NSBundle") fn bundle_class() -> objc.ObjcClass;
+    @objc("mainBundle") fn bundle(cls: objc.ObjcClass) -> Obj;
+    @objc("objectForInfoDictionaryKey:") fn bundle_info(bundle: Obj, key: Obj) -> Option<Obj>;
+
+    // Menus.
+    @objc_class("NSMenu") fn menu_class() -> objc.ObjcClass;
+    @objc("initWithTitle:") fn menu_init(menu: Obj, title: Obj) -> Obj;
+    @objc("addItemWithTitle:action:keyEquivalent:") fn menu_add(menu: Obj, title: Obj, action: Option<objc.ObjcSel>, key: Obj) -> Obj;
+    @objc("setSubmenu:") fn item_submenu(item: Obj, menu: Obj);
+
+    // Views.
+    @objc_class("NSStackView") fn stack_class() -> objc.ObjcClass;
+    @objc("setOrientation:") fn stack_orientation(s: Obj, o: i64);
+    @objc("setAlignment:") fn set_alignment(s: Obj, a: i64);
+    @objc("setSpacing:") fn stack_spacing(s: Obj, points: f64);
+    @objc("setEdgeInsets:") fn stack_insets(s: Obj, move insets: Insets);
+    @objc("addArrangedSubview:") fn stack_add(s: Obj, v: Obj);
+    @objc("setCustomSpacing:afterView:") fn space_after(s: Obj, points: f64, v: Obj);
+    @objc_class("NSView") fn view_class() -> objc.ObjcClass;
+    @objc("addSubview:") fn add_subview(v: Obj, child: Obj);
+    @objc("subviews") fn subviews(v: Obj) -> Obj;
+    @objc("setTranslatesAutoresizingMaskIntoConstraints:") fn autoresizing(v: Obj, on: bool);
+    @objc("setContentHuggingPriority:forOrientation:") fn hugging(v: Obj, priority: f32, orientation: i64);
+    @objc("setContentCompressionResistancePriority:forOrientation:") fn resistance(v: Obj, priority: f32, orientation: i64);
+    @objc("fittingSize") fn fitting_size(v: Obj) -> objc.CgSize;
+    @objc("layoutSubtreeIfNeeded") fn layout_now(v: Obj);
+    @objc("widthAnchor") fn width_anchor(v: Obj) -> Obj;
+    @objc("heightAnchor") fn height_anchor(v: Obj) -> Obj;
+    @objc("leadingAnchor") fn leading_anchor(v: Obj) -> Obj;
+    @objc("trailingAnchor") fn trailing_anchor(v: Obj) -> Obj;
+    @objc("topAnchor") fn top_anchor(v: Obj) -> Obj;
+    @objc("bottomAnchor") fn bottom_anchor(v: Obj) -> Obj;
+    @objc("centerXAnchor") fn center_x_anchor(v: Obj) -> Obj;
+    @objc("centerYAnchor") fn center_y_anchor(v: Obj) -> Obj;
+    @objc("constraintEqualToConstant:") fn equal_constant(a: Obj, c: f64) -> Obj;
+    @objc("constraintEqualToAnchor:constant:") fn equal_anchor(a: Obj, b: Obj, c: f64) -> Obj;
+    @objc("setActive:") fn activate(c: Obj, on: bool);
+    @objc("setHidden:") fn hide(v: Obj, on: bool);
+    @objc("setToolTip:") fn tool_tip(v: Obj, text: Obj);
+    @objc("setAccessibilityLabel:") fn accessibility_label(v: Obj, text: Obj);
+    @objc("addTrackingArea:") fn add_tracking(v: Obj, area: Obj);
+    @objc_class("NSTrackingArea") fn tracking_class() -> objc.ObjcClass;
+    @objc("initWithRect:options:owner:userInfo:") fn tracking_init(t: Obj, move rect: objc.CgRect, options: u64, owner: Obj, info: Option<Obj>) -> Obj;
+
+    @objc_class("NSBox") fn box_class() -> objc.ObjcClass;
+    @objc("setBoxType:") fn box_type(b: Obj, t: u64);
+    @objc("setTitlePosition:") fn box_title(b: Obj, p: u64);
+    @objc("setBorderWidth:") fn box_border(b: Obj, w: f64);
+    @objc("setBorderColor:") fn box_border_color(b: Obj, c: Obj);
+    @objc("setCornerRadius:") fn box_radius(b: Obj, r: f64);
+    @objc("setFillColor:") fn box_fill(b: Obj, c: Obj);
+    @objc("setContentViewMargins:") fn box_margins(b: Obj, move s: objc.CgSize);
+    @objc("contentView") fn content_view(b: Obj) -> Obj;
+
+    @objc_class("NSTextField") fn text_class() -> objc.ObjcClass;
+    @objc("labelWithString:") fn label(cls: objc.ObjcClass, text: Obj) -> Obj;
+    @objc("wrappingLabelWithString:") fn wrapping_label(cls: objc.ObjcClass, text: Obj) -> Obj;
+    @objc("setStringValue:") fn set_text(f: Obj, text: Obj);
+    @objc("stringValue") fn text(f: Obj) -> Obj;
+    @objc("setPlaceholderString:") fn placeholder(f: Obj, text: Obj);
+    @objc("setFont:") fn set_font(v: Obj, font: Obj);
+    @objc("setTextColor:") fn text_color(v: Obj, color: Obj);
+    @objc("setSelectable:") fn selectable(f: Obj, on: bool);
+    @objc("setBordered:") fn bordered(v: Obj, on: bool);
+    @objc("setDrawsBackground:") fn draws_background(f: Obj, on: bool);
+    @objc("setFocusRingType:") fn focus_ring(v: Obj, t: u64);
+    @objc("setPreferredMaxLayoutWidth:") fn wrap_width(f: Obj, w: f64);
+    @objc("setLineBreakMode:") fn line_break(f: Obj, mode: u64);
+    @objc("setMaximumNumberOfLines:") fn max_lines(f: Obj, n: i64);
+
+    @objc_class("NSImage") fn image_class() -> objc.ObjcClass;
+    @objc("imageWithSystemSymbolName:accessibilityDescription:") fn symbol(cls: objc.ObjcClass, name: Obj, label: Option<Obj>) -> Option<Obj>;
+    @objc("imageNamed:") fn image_named(cls: objc.ObjcClass, name: Obj) -> Option<Obj>;
+    @objc("setTemplate:") fn image_template(i: Obj, on: bool);
+    @objc("size") fn image_size(i: Obj) -> objc.CgSize;
+    @objc("imageWithSize:flipped:drawingHandler:") fn image_drawn(cls: objc.ObjcClass, move s: objc.CgSize, flipped: bool, draw: objc.ObjcBlock<fn(objc.CgRect) -> bool>) -> Obj;
+    @objc_block("repeatable") fn drawing(f: objc.CgRect -> bool) -> objc.ObjcBlock<fn(objc.CgRect) -> bool>;
+    @objc("drawInRect:fromRect:operation:fraction:") fn image_draw(i: Obj, move to: objc.CgRect, move from: objc.CgRect, op: u64, fraction: f64);
+    @objc_class("NSImageView") fn image_view_class() -> objc.ObjcClass;
+    @objc("imageViewWithImage:") fn image_view(cls: objc.ObjcClass, i: Obj) -> Obj;
+    @objc("setImageScaling:") fn image_scaling(v: Obj, s: u64);
+    @objc("setContentTintColor:") fn tint(v: Obj, c: Option<Obj>);
+    @objc("setSymbolConfiguration:") fn symbol_config(v: Obj, c: Obj);
+    @objc_class("NSImageSymbolConfiguration") fn symbol_config_class() -> objc.ObjcClass;
+    @objc("configurationWithPointSize:weight:") fn symbol_size(cls: objc.ObjcClass, points: f64, weight: f64) -> Obj;
+    @objc_class("NSBezierPath") fn path_class() -> objc.ObjcClass;
+    @objc("bezierPathWithOvalInRect:") fn oval(cls: objc.ObjcClass, move r: objc.CgRect) -> Obj;
+    @objc("fill") fn path_fill(p: Obj);
+
+    @objc_class("NSButton") fn button_class() -> objc.ObjcClass;
+    @objc("buttonWithTitle:target:action:") fn button(cls: objc.ObjcClass, title: Obj, target: Option<Obj>, action: objc.ObjcSel) -> Obj;
+    @objc("setTag:") fn set_tag(c: Obj, tag: i64);
+    @objc("tag") fn tag(c: Obj) -> i64;
+    @objc("setTarget:") fn set_target(c: Obj, target: Obj);
+    @objc("setAction:") fn set_action(c: Obj, action: objc.ObjcSel);
+    @objc("setEnabled:") fn enable(c: Obj, on: bool);
+    @objc("isEnabled") fn is_enabled(c: Obj) -> bool;
+    @objc("setControlSize:") fn control_size(c: Obj, size: u64);
+    @objc("setKeyEquivalent:") fn key(b: Obj, key: Obj);
+    @objc("setBezelColor:") fn bezel_color(b: Obj, c: Obj);
+    @objc("setImage:") fn set_image(b: Obj, i: Option<Obj>);
+    @objc("setImagePosition:") fn image_position(b: Obj, p: u64);
+    @objc("setTitle:") fn set_title(b: Obj, t: Obj);
+    @objc("title") fn title(b: Obj) -> Obj;
+    @objc("setAttributedTitle:") fn attributed_title(b: Obj, t: Obj);
+    @objc_class("NSSwitch") fn switch_class() -> objc.ObjcClass;
+    @objc("setState:") fn set_state(b: Obj, s: i64);
+    @objc_class("NSProgressIndicator") fn progress_class() -> objc.ObjcClass;
+    @objc("setStyle:") fn progress_style(p: Obj, s: u64);
+    @objc("startAnimation:") fn progress_start(p: Obj, sender: Option<Obj>);
+    @objc_class("NSMutableAttributedString") fn attributed_class() -> objc.ObjcClass;
+    @objc("initWithString:") fn attributed_init(a: Obj, text: Obj) -> Obj;
+    @objc("addAttribute:value:range:") fn attribute(a: Obj, name: Obj, value: Obj, move range: Span);
+
+    @objc_class("NSMutableParagraphStyle") fn paragraph_class() -> objc.ObjcClass;
+    @objc("setFirstLineHeadIndent:") fn first_indent(p: Obj, points: f64);
+
+    @objc_class("NSFont") fn font_class() -> objc.ObjcClass;
+    @objc("systemFontOfSize:weight:") fn font(cls: objc.ObjcClass, size: f64, weight: f64) -> Obj;
+    @objc("monospacedDigitSystemFontOfSize:weight:") fn digit_font(cls: objc.ObjcClass, size: f64, weight: f64) -> Obj;
+    @objc("monospacedSystemFontOfSize:weight:") fn mono_font(cls: objc.ObjcClass, size: f64, weight: f64) -> Obj;
+    @objc_class("NSColor") fn color_class() -> objc.ObjcClass;
+    @objc("labelColor") fn label_color(cls: objc.ObjcClass) -> Obj;
+    @objc("secondaryLabelColor") fn secondary_color(cls: objc.ObjcClass) -> Obj;
+    @objc("tertiaryLabelColor") fn tertiary_color(cls: objc.ObjcClass) -> Obj;
+    @objc("controlAccentColor") fn accent_color(cls: objc.ObjcClass) -> Obj;
+    @objc("quaternarySystemFillColor") fn card_color(cls: objc.ObjcClass) -> Obj;
+    @objc("separatorColor") fn separator_color(cls: objc.ObjcClass) -> Obj;
+    @objc("textBackgroundColor") fn text_background(cls: objc.ObjcClass) -> Obj;
+    @objc("whiteColor") fn white(cls: objc.ObjcClass) -> Obj;
+    @objc("blackColor") fn black(cls: objc.ObjcClass) -> Obj;
+    @objc("clearColor") fn clear(cls: objc.ObjcClass) -> Obj;
+    @objc("systemGrayColor") fn gray(cls: objc.ObjcClass) -> Obj;
+    @objc("systemGreenColor") fn green(cls: objc.ObjcClass) -> Obj;
+    @objc("systemBlueColor") fn blue(cls: objc.ObjcClass) -> Obj;
+    @objc("systemOrangeColor") fn orange(cls: objc.ObjcClass) -> Obj;
+    @objc("systemRedColor") fn red(cls: objc.ObjcClass) -> Obj;
+    @objc("colorWithAlphaComponent:") fn alpha(c: Obj, a: f64) -> Obj;
+    @objc("setFill") fn color_set(c: Obj);
+    @objc_class("NSByteCountFormatter") fn bytes_class() -> objc.ObjcClass;
+    @objc("stringFromByteCount:countStyle:") fn bytes_text(cls: objc.ObjcClass, n: i64, style: i64) -> Obj;
+
+    // The status item, its popover and the setup window.
+    @objc_class("NSStatusBar") fn bar_class() -> objc.ObjcClass;
+    @objc("systemStatusBar") fn bar(cls: objc.ObjcClass) -> Obj;
+    @objc("statusItemWithLength:") fn bar_item(bar: Obj, length: f64) -> Obj;
+    @objc("button") fn bar_button(item: Obj) -> Option<Obj>;
+    @objc("bounds") fn bounds(v: Obj) -> objc.CgRect;
+    @objc_class("NSPopover") fn popover_class() -> objc.ObjcClass;
+    @objc("setBehavior:") fn popover_behavior(p: Obj, b: i64);
+    @objc("isShown") fn popover_shown(p: Obj) -> bool;
+    @objc("performClose:") fn perform_close(p: Obj, sender: Option<Obj>);
+    @objc("showRelativeToRect:ofView:preferredEdge:") fn popover_show(p: Obj, move rect: objc.CgRect, view: Obj, edge: u64);
+    @objc("setContentViewController:") fn set_controller(o: Obj, c: Option<Obj>);
+    @objc_class("NSViewController") fn controller_class() -> objc.ObjcClass;
+    @objc("setView:") fn controller_view(c: Obj, v: Obj);
+    @objc("setPreferredContentSize:") fn preferred_size(c: Obj, move s: objc.CgSize);
+    @objc_class("NSWindow") fn window_class() -> objc.ObjcClass;
+    @objc("initWithContentRect:styleMask:backing:defer:") fn window_init(w: Obj, move rect: objc.CgRect, style: u64, backing: u64, later: bool) -> Obj;
+    @objc("setTitlebarAppearsTransparent:") fn window_clear_bar(w: Obj, on: bool);
+    @objc("setTitleVisibility:") fn window_title_hidden(w: Obj, v: i64);
+    @objc("setReleasedWhenClosed:") fn window_release(w: Obj, on: bool);
+    @objc("setContentView:") fn window_content(w: Obj, v: Obj);
+    @objc("setContentSize:") fn window_size(w: Obj, move s: objc.CgSize);
+    @objc("center") fn window_center(w: Obj);
+    @objc("makeKeyAndOrderFront:") fn window_front(w: Obj, sender: Option<Obj>);
+    @objc("makeFirstResponder:") fn window_focus(w: Obj, v: Option<Obj>) -> bool;
+    @objc_class("NSAlert") fn alert_class() -> objc.ObjcClass;
+    @objc("setMessageText:") fn alert_title(a: Obj, t: Obj);
+    @objc("setInformativeText:") fn alert_text(a: Obj, t: Obj);
+    @objc("setAlertStyle:") fn alert_style(a: Obj, s: u64);
+    @objc("addButtonWithTitle:") fn alert_button(a: Obj, t: Obj) -> Obj;
+    @objc("runModal") fn alert_run(a: Obj) -> i64;
+
+    // The rest of the Mac.
+    @objc_class("NSWorkspace") fn workspace_class() -> objc.ObjcClass;
+    @objc("sharedWorkspace") fn workspace(cls: objc.ObjcClass) -> Obj;
+    @objc("openURL:") fn open_url(w: Obj, url: Obj) -> bool;
+    @objc_class("NSPasteboard") fn pasteboard_class() -> objc.ObjcClass;
+    @objc("generalPasteboard") fn pasteboard(cls: objc.ObjcClass) -> Obj;
+    @objc("stringForType:") fn pasteboard_text(p: Obj, kind: Obj) -> Option<Obj>;
+    @objc_class("SMAppService") fn login_class() -> objc.ObjcClass;
+    @objc("mainAppService") fn login_service(cls: objc.ObjcClass) -> Obj;
+    @objc("status") fn login_status(s: Obj) -> i64;
+    @objc("registerAndReturnError:") fn login_on(s: Obj, mut error: Option<Obj>) -> bool;
+    @objc("unregisterAndReturnError:") fn login_off(s: Obj, mut error: Option<Obj>) -> bool;
+    @objc("openSystemSettingsLoginItems") fn login_settings(cls: objc.ObjcClass);
+}
+
+/// `NSRange`.
+@derive(Copy)
+@repr(C) pub struct Span { pub at: u64, pub len: u64 }
+
+/// Everything the main thread needs.
+pub bundle Main = { Sys, Kit, objc.BlockSys, objc.DarwinBlockRuntime }
+
+pub fn the_app() -> Obj needs { Kit } { Kit.app(Kit.app_class()) }
+
+/// Adds `a` to the queue attached to `target` and wakes the main loop.
+pub fn queue_act(target: Obj, a: Act) needs { Main } {
+    let .Some(queue) = Sys.attached(target, sel(c"siloQueue")) else { return }
+    Sys.array_add(queue, Kit.number(Kit.number_class(), a.tag()))
+    wake()
+}
+
+/// The actions queued since the last call, oldest first.
+pub fn take_acts(target: Obj) -> Vec<Act> needs { Main } {
+    let acts: Vec<Act> = []
+    let .Some(queue) = Sys.attached(target, sel(c"siloQueue")) else { return acts }
+    for i in 0..Sys.array_count(queue) {
+        if Act.from_tag(Kit.number_i64(Sys.array_at(queue, i))) is .Some(a) { acts.push(a) }
+    }
+    Kit.array_clear(queue)
+    acts
+}
+
+@c_fn("silo_node_act")
+pub fn on_act(this: Obj, cmd: objc.ObjcSel, sender: Option<Obj>) {
+    provide { Main } {
+        let .Some(control) = sender else { return }
+        if Act.from_tag(Kit.tag(control)) is .Some(a) { queue_act(this, a) }
+    }
+}
+
+@c_fn("silo_node_panel_closed")
+pub fn on_panel_closed(this: Obj, cmd: objc.ObjcSel, note: Option<Obj>) { provide { Main } { queue_act(this, .PanelClosed) } }
+
+@c_fn("silo_node_setup_closed")
+pub fn on_setup_closed(this: Obj, cmd: objc.ObjcSel, note: Option<Obj>) { provide { Main } { queue_act(this, .SetupClosed) } }
+
+@c_fn("silo_node_text_changed")
+pub fn on_text_changed(this: Obj, cmd: objc.ObjcSel, note: Option<Obj>) { provide { Main } { queue_act(this, .TextChanged) } }
+
+/// Opening the app again, from Finder say. `false`: the app shows its own window.
+@c_fn("silo_node_reopen")
+pub fn on_reopen(this: Obj, cmd: objc.ObjcSel, app: Option<Obj>, visible: bool) -> bool {
+    provide { Main } { queue_act(this, .Reopen) }
+    false
+}
+
+@c_fn("silo_node_row_enter")
+pub fn on_row_enter(this: Obj, cmd: objc.ObjcSel, event: Option<Obj>) { provide { Main } { paint_row(this, true) } }
+
+@c_fn("silo_node_row_exit")
+pub fn on_row_exit(this: Obj, cmd: objc.ObjcSel, event: Option<Obj>) { provide { Main } { paint_row(this, false) } }
+
+/// The object every control sends its action to, which is also the app's, popover's, window's and text
+/// field's delegate. It lives as long as the app.
+pub fn make_target() -> Obj needs { Main } {
+    let cls = if Sys.class_new(Sys.object_class(), c"SiloNodeTarget", 0) is .Some(new) {
+        let _ = Kit.class_act(new, sel(c"act:"), Kit.act_cb(), c"v@:@")
+        let _ = Kit.class_act(new, sel(c"popoverDidClose:"), Kit.panel_closed_cb(), c"v@:@")
+        let _ = Kit.class_act(new, sel(c"windowWillClose:"), Kit.setup_closed_cb(), c"v@:@")
+        let _ = Kit.class_act(new, sel(c"controlTextDidChange:"), Kit.text_changed_cb(), c"v@:@")
+        let _ = Kit.class_reopen(new, sel(c"applicationShouldHandleReopen:hasVisibleWindows:"), Kit.reopen_cb(), c"B@:@B")
+        Sys.class_done(new)
+        new
+    } else {
+        Sys.class_named(c"SiloNodeTarget") ?? Sys.object_class()
+    }
+    let target = Sys.new(cls)
+    keep_with(target, c"siloQueue", Sys.autorelease(Sys.new(Sys.array_class())))
+    target
+}
+
+/// The class of a panel row that highlights like a menu item.
+priv fn row_class() -> objc.ObjcClass needs { Main } {
+    if Sys.class_named(c"SiloNodeRow") is .Some(made) { return made }
+    let .Some(new) = Sys.class_new(Kit.box_class(), c"SiloNodeRow", 0) else { return Kit.box_class() }
+    let _ = Kit.class_act(new, sel(c"mouseEntered:"), Kit.row_enter_cb(), c"v@:@")
+    let _ = Kit.class_act(new, sel(c"mouseExited:"), Kit.row_exit_cb(), c"v@:@")
+    Sys.class_done(new)
+    new
+}
+
+// ---- View builders. Each answers an autoreleased view. ----
+
+pub const REGULAR: f64 = 0.0
+pub const MEDIUM: f64 = 0.23
+pub const SEMIBOLD: f64 = 0.3
+pub const BOLD: f64 = 0.4
+
+pub fn color(t: Tone) -> Obj needs { Kit } {
+    let c = Kit.color_class()
+    match t { .Gray => Kit.gray(c), .Green => Kit.green(c), .Blue => Kit.blue(c), .Orange => Kit.orange(c), .Red => Kit.red(c) }
+}
+
+pub fn primary() -> Obj needs { Kit } { Kit.label_color(Kit.color_class()) }
+/// A card's fill, which follows light and dark. A translucent label color would not: AppKit fixes it to
+/// the appearance in force when it is made.
+pub fn card_fill() -> Obj needs { Kit } { Kit.card_color(Kit.color_class()) }
+pub fn secondary() -> Obj needs { Kit } { Kit.secondary_color(Kit.color_class()) }
+
+priv fn hold(o: Obj) needs { Kit } { Kit.activate(o, true) }
+
+pub fn set_width(v: Obj, points: f64) needs { Kit } { hold(Kit.equal_constant(Kit.width_anchor(v), points)) }
+pub fn set_height(v: Obj, points: f64) needs { Kit } { hold(Kit.equal_constant(Kit.height_anchor(v), points)) }
+
+/// Pins `inner` to `outer`'s edges, `inset` points in.
+pub fn pin(inner: Obj, outer: Obj, inset: Insets) needs { Kit } {
+    Kit.autoresizing(inner, false)
+    hold(Kit.equal_anchor(Kit.leading_anchor(inner), Kit.leading_anchor(outer), inset.left))
+    hold(Kit.equal_anchor(Kit.trailing_anchor(inner), Kit.trailing_anchor(outer), 0.0 - inset.right))
+    hold(Kit.equal_anchor(Kit.top_anchor(inner), Kit.top_anchor(outer), inset.top))
+    hold(Kit.equal_anchor(Kit.bottom_anchor(inner), Kit.bottom_anchor(outer), 0.0 - inset.bottom))
+}
+
+pub fn even(h: f64, v: f64) -> Insets { Insets { top: v, left: h, bottom: v, right: h } }
+
+/// A column of `width` points, aligned to the leading edge.
+pub fn column(spacing: f64, inset: Insets) -> Obj needs { Sys, Kit } {
+    let s = Sys.autorelease(Sys.new(Kit.stack_class()))
+    Kit.stack_orientation(s, 1)
+    Kit.set_alignment(s, 5)
+    Kit.stack_spacing(s, spacing)
+    Kit.stack_insets(s, inset)
+    s
+}
+
+/// A row aligned on its first baseline, or its center.
+pub fn line(spacing: f64, baseline: bool) -> Obj needs { Sys, Kit } {
+    let s = Sys.autorelease(Sys.new(Kit.stack_class()))
+    Kit.set_alignment(s, if baseline { 12 } else { 10 })
+    Kit.stack_spacing(s, spacing)
+    s
+}
+
+/// Adds `v` to the column `s` at the column's full width, less `inset` points on each side.
+pub fn add_wide(s: Obj, v: Obj, inset: f64) needs { Kit } {
+    Kit.stack_add(s, v)
+    hold(Kit.equal_anchor(Kit.width_anchor(v), Kit.width_anchor(s), 0.0 - 2.0 * inset))
+}
+
+/// Takes up the space left in a row.
+pub fn spacer() -> Obj needs { Sys, Kit } {
+    let v = Sys.autorelease(Sys.new(Kit.view_class()))
+    Kit.hugging(v, 1.0, 0)
+    Kit.resistance(v, 1.0, 0)
+    v
+}
+
+pub fn label(text: str, size: f64, weight: f64, color: Obj) -> Obj needs { Sys, Kit } {
+    let l = Kit.label(Kit.text_class(), ns(text))
+    Kit.set_font(l, Kit.font(Kit.font_class(), size, weight))
+    Kit.text_color(l, color)
+    l
+}
+
+/// Text that wraps at `width` points.
+pub fn paragraph(text: str, size: f64, color: Obj, width: f64) -> Obj needs { Sys, Kit } {
+    let l = Kit.wrapping_label(Kit.text_class(), ns(text))
+    Kit.set_font(l, Kit.font(Kit.font_class(), size, REGULAR))
+    Kit.text_color(l, color)
+    Kit.selectable(l, false)
+    Kit.wrap_width(l, width)
+    l
+}
+
+pub fn symbol(name: str, size: f64, weight: f64, color: Obj) -> Obj needs { Sys, Kit } {
+    let image = Kit.symbol(Kit.image_class(), ns(name), .None) ?? Sys.autorelease(Sys.new(Kit.image_class()))
+    let v = Kit.image_view(Kit.image_view_class(), image)
+    Kit.symbol_config(v, Kit.symbol_size(Kit.symbol_config_class(), size, weight))
+    Kit.tint(v, .Some(color))
+    Kit.hugging(v, 750.0, 0)
+    v
+}
+
+/// `inner` on a rounded card of `fill`.
+pub fn card(inner: Obj, fill: Obj, radius: f64, inset: Insets) -> Obj needs { Sys, Kit } {
+    let b = plain_box(Sys.autorelease(Sys.new(Kit.box_class())), fill, radius)
+    let content = Kit.content_view(b)
+    Kit.add_subview(content, inner)
+    pin(inner, content, inset)
+    b
+}
+
+priv fn plain_box(b: Obj, fill: Obj, radius: f64) -> Obj needs { Kit } {
+    Kit.box_type(b, 4)
+    Kit.box_title(b, 0)
+    Kit.box_border(b, 0.0)
+    Kit.box_radius(b, radius)
+    Kit.box_fill(b, fill)
+    Kit.box_margins(b, objc.CgSize.zero())
+    b
+}
+
+pub fn push_button(title: str, a: Act, target: Obj) -> Obj needs { Sys, Kit } {
+    let b = Kit.button(Kit.button_class(), ns(title), .Some(target), sel(c"act:"))
+    Kit.set_tag(b, a.tag())
+    b
+}
+
+/// Where the footer's symbols and titles stand, from the row's leading edge.
+pub const ICON_LEFT: f64 = 10.0
+pub const ICON_WIDTH: f64 = 18.0
+pub const TITLE_LEFT: f64 = 36.0
+
+/// Adds `v` to `outer`, centered on its height.
+priv fn place(v: Obj, outer: Obj) needs { Kit } {
+    Kit.add_subview(outer, v)
+    Kit.autoresizing(v, false)
+    hold(Kit.equal_anchor(Kit.center_y_anchor(v), Kit.center_y_anchor(outer), 0.0))
+}
+
+/// A row that highlights like a menu item: a symbol, a title and, for `hint`, a shortcut.
+pub fn menu_row(title: str, icon: str, hint: str, enabled: bool, a: Act, target: Obj) -> Obj needs { Main } {
+    let row = plain_box(Sys.autorelease(Sys.new(row_class())), Kit.clear(Kit.color_class()), 5.0)
+    let content = Kit.content_view(row)
+    // Both under the button, which covers the whole row and takes every click.
+    let shortcut = label(hint, 13.0, REGULAR, secondary())
+    place(shortcut, content)
+    hold(Kit.equal_anchor(Kit.trailing_anchor(shortcut), Kit.trailing_anchor(content), -10.0))
+    let mark = symbol(icon, 13.0, REGULAR, secondary())
+    place(mark, content)
+    hold(Kit.equal_anchor(Kit.leading_anchor(mark), Kit.leading_anchor(content), ICON_LEFT))
+    set_width(mark, ICON_WIDTH)
+
+    let button = push_button(title, a, target)
+    Kit.bordered(button, false)
+    Kit.set_alignment(button, 0)
+    Kit.enable(button, enabled)
+    Kit.add_subview(content, button)
+    pin(button, content, even(0.0, 0.0))
+    set_height(row, 26.0)
+
+    let area = Kit.tracking_init(Sys.alloc(Kit.tracking_class()), objc.CgRect.zero(), 0x281, row, .None)
+    Kit.add_tracking(row, Sys.autorelease(area))
+    paint_row(row, false)
+    row
+}
+
+/// Draws a menu row with or without its highlight.
+priv fn paint_row(row: Obj, inside: bool) needs { Main } {
+    let views = Kit.subviews(Kit.content_view(row))
+    if Sys.array_count(views) < 3 { return }
+    let shortcut = Sys.array_at(views, 0)
+    let mark = Sys.array_at(views, 1)
+    let button = Sys.array_at(views, 2)
+    let c = Kit.color_class()
+    let on = inside && Kit.is_enabled(button)
+    Kit.box_fill(row, if on { Kit.accent_color(c) } else { Kit.clear(c) })
+    Kit.text_color(shortcut, if on { Kit.alpha(Kit.white(c), 0.8) } else { secondary() })
+    Kit.tint(mark, .Some(if on { Kit.white(c) } else { secondary() }))
+    let ink = if on { Kit.white(c) } else if Kit.is_enabled(button) { primary() } else { secondary() }
+    let styled = Sys.autorelease(Kit.attributed_init(Sys.alloc(Kit.attributed_class()), Kit.title(button)))
+    let all = Span { at: 0, len: Sys.data_length(styled) }
+    Kit.attribute(styled, ns("NSColor"), ink, all)
+    Kit.attribute(styled, ns("NSFont"), Kit.font(Kit.font_class(), 13.0, REGULAR), all)
+    let indent = Sys.autorelease(Sys.new(Kit.paragraph_class()))
+    // A borderless button insets its title by 2 points.
+    Kit.first_indent(indent, TITLE_LEFT - 2.0)
+    Kit.attribute(styled, ns("NSParagraphStyle"), indent, all)
+    Kit.attributed_title(button, styled)
+}
+
+pub fn divider() -> Obj needs { Sys, Kit } {
+    let b = Sys.autorelease(Sys.new(Kit.box_class()))
+    Kit.box_type(b, 2)
+    b
+}
+
+pub fn bytes_text(n: u64, memory: bool) -> str needs { Sys, Kit } {
+    text_of(.Some(Kit.bytes_text(Kit.bytes_class(), std.num.min(n, 0x7FFF_FFFF_FFFF_FFFF).to_i64(), if memory { 1 } else { 0 })))
+}

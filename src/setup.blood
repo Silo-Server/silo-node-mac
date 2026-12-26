@@ -1,0 +1,314 @@
+/// Setup: the pairing text from Admin > Nodes > Add a Mac, pasted here, then the pairing's steps as they
+/// run. The window names the server the text points at, and nothing is downloaded until the person
+/// confirms it, since pasted text can come from anywhere.
+namespace silo_node
+
+/// The setup window, made when it opens and released when it closes. The pairing it shows outlives the
+/// window, so closing it mid-setup loses nothing.
+pub struct Setup {
+    pub window: Option<Obj> = .None
+    pub phase: Phase = .Idle
+    /// The installer's latest note for the running step, such as which FFmpeg it set up.
+    pub note: str = ""
+    /// The server being paired with, as the pairing text names it.
+    pub server: str = ""
+    pub pairing: Option<Pairing> = .None
+    /// The text field, and the line under it that says the text isn't pairing text.
+    pub field: Option<Obj> = .None
+    pub complaint: Option<Obj> = .None
+}
+
+@derive(Copy)
+pub struct SetupView { pub view: Obj, pub field: Option<Obj> = .None, pub complaint: Option<Obj> = .None }
+
+const SETUP_WIDTH: f64 = 500.0
+const INNER_WIDTH: f64 = 444.0
+
+priv fn heading(s: Setup) -> str {
+    match s.phase {
+        .Idle => "Add this Mac to Silo"
+        .Running { .. } => "Adding this Mac to ${s.server}"
+        .Succeeded { .. } => "This Mac is a Silo node"
+        .Waiting(wait) => if wait.is_closed() { "The pairing ended" } else { "Almost there" }
+        .Failed { .. } => "This Mac wasn't added"
+    }
+}
+
+priv fn subheading(s: Setup) -> str {
+    match s.phase {
+        .Idle => "This Mac converts video for your Silo server with its built-in media engine, whenever a device needs it."
+        .Running { .. } => "This takes about a minute. You can close this window; setup keeps going."
+        .Succeeded { .. } => "Silo can send video to this Mac now. The menu bar shows what it's doing."
+        .Waiting { .. } => "The node is installed and running, but the server hasn't enabled it yet."
+        .Failed { .. } => "Fix what the note below describes, then try again."
+    }
+}
+
+priv fn setup_header(s: Setup) -> Obj needs { Main } {
+    let row = line(16.0, false)
+    if Kit.app_icon(the_app()) is .Some(icon) {
+        let picture = Kit.image_view(Kit.image_view_class(), icon)
+        Kit.image_scaling(picture, 3)
+        set_width(picture, 64.0)
+        set_height(picture, 64.0)
+        Kit.stack_add(row, picture)
+    }
+    let words = column(4.0, even(0.0, 0.0))
+    Kit.stack_add(words, label(heading(s), 17.0, SEMIBOLD, primary()))
+    Kit.stack_add(words, paragraph(subheading(s), 13.0, secondary(), INNER_WIDTH - 80.0))
+    Kit.stack_add(row, words)
+    row
+}
+
+/// A step's text with the names it mentions in bold: `parts` alternates plain and bold.
+priv fn numbered(n: u64, parts: [str]) -> Obj needs { Main } {
+    let row = line(10.0, false)
+    let badge = Sys.autorelease(Sys.new(Kit.view_class()))
+    let digit = label("$n", 10.0, BOLD, Kit.white(Kit.color_class()))
+    Kit.add_subview(badge, digit)
+    Kit.autoresizing(digit, false)
+    Kit.activate(Kit.equal_anchor(Kit.center_x_anchor(digit), Kit.center_x_anchor(badge), 0.0), true)
+    Kit.activate(Kit.equal_anchor(Kit.center_y_anchor(digit), Kit.center_y_anchor(badge), 0.0), true)
+    let disc = card(badge, Kit.accent_color(Kit.color_class()), 9.0, even(0.0, 0.0))
+    set_width(disc, 18.0)
+    set_height(disc, 18.0)
+    Kit.stack_add(row, disc)
+    let words = line(0.0, true)
+    for i in 0..parts.len() {
+        Kit.stack_add(words, label(parts[i], 13.0, if i % 2 == 1 { SEMIBOLD } else { REGULAR }, primary()))
+    }
+    Kit.stack_add(row, words)
+    row
+}
+
+/// Pasted pairing text, read: the server it names and how the connection is protected, in place of the
+/// long token itself.
+priv fn pairing_card(p: Pairing, target: Obj) -> Obj needs { Main } {
+    let row = line(10.0, false)
+    Kit.set_alignment(row, 3)
+    Kit.stack_add(row, symbol("checkmark.circle.fill", 15.0, REGULAR, color(.Green)))
+    let words = column(4.0, even(0.0, 0.0))
+    Kit.stack_add(words, label("Pairing for ${p.host}", 13.0, MEDIUM, primary()))
+    let (icon, text, tone): (str, str, Tone) = if p.pinned {
+        ("lock.shield.fill", "Encrypted, and the server's key is checked", .Green)
+    } else if p.is_unencrypted() {
+        ("lock.open.fill", "Not encrypted. Pair only on a network you trust.", .Orange)
+    } else {
+        ("lock.fill", "Encrypted", .Green)
+    }
+    let safety = line(6.0, false)
+    Kit.stack_add(safety, symbol(icon, 12.0, REGULAR, color(tone)))
+    Kit.stack_add(safety, label(text, 12.0, REGULAR, color(tone)))
+    Kit.stack_add(words, safety)
+    Kit.stack_add(row, words)
+    Kit.stack_add(row, spacer())
+    let clear = push_button("Clear", .ClearText, target)
+    Kit.control_size(clear, 1)
+    Kit.stack_add(row, clear)
+    card(row, card_fill(), 8.0, even(12.0, 12.0))
+}
+
+priv fn form(s: Setup, mut out: SetupView, target: Obj) -> Obj needs { Main } {
+    let body = column(16.0, even(0.0, 0.0))
+    let steps = column(8.0, even(0.0, 0.0))
+    Kit.stack_add(steps, numbered(1, ["In Silo, open ", "Admin › Nodes", " and choose ", "Add a Mac", "."]))
+    Kit.stack_add(steps, numbered(2, ["Copy the pairing text it shows."]))
+    Kit.stack_add(steps, numbered(3, ["Paste it below."]))
+    Kit.stack_add(body, steps)
+
+    let entry = column(6.0, even(0.0, 0.0))
+    let top = line(8.0, false)
+    Kit.stack_add(top, label("Pairing text", 12.0, MEDIUM, primary()))
+    Kit.stack_add(top, spacer())
+    let paste = push_button("Paste", .Paste, target)
+    Kit.set_image(paste, Kit.symbol(Kit.image_class(), ns("doc.on.clipboard"), .None))
+    Kit.image_position(paste, 7)
+    Kit.control_size(paste, 1)
+    Kit.stack_add(top, paste)
+    add_wide(entry, top, 0.0)
+
+    if s.pairing is .Some(p) {
+        add_wide(entry, pairing_card(p, target), 0.0)
+    } else {
+        let field = Sys.autorelease(Sys.new(Kit.text_class()))
+        Kit.set_font(field, Kit.mono_font(Kit.font_class(), 12.0, REGULAR))
+        Kit.placeholder(field, ns("silo-pair:v1:…"))
+        Kit.bordered(field, false)
+        Kit.draws_background(field, false)
+        Kit.focus_ring(field, 1)
+        Kit.max_lines(field, 3)
+        Kit.set_delegate(field, .Some(target))
+        Kit.accessibility_label(field, ns("Pairing text"))
+        set_height(field, 48.0)
+        let frame = card(field, Kit.text_background(Kit.color_class()), 6.0, even(8.0, 8.0))
+        Kit.box_border(frame, 1.0)
+        Kit.box_border_color(frame, Kit.separator_color(Kit.color_class()))
+        add_wide(entry, frame, 0.0)
+        out.field = .Some(field)
+
+        let complaint = line(6.0, true)
+        Kit.stack_add(complaint, symbol("xmark.octagon.fill", 12.0, REGULAR, color(.Red)))
+        Kit.stack_add(complaint, label("This isn't pairing text from Silo. Copy it again from Add a Mac.", 12.0, REGULAR, color(.Red)))
+        Kit.hide(complaint, true)
+        Kit.stack_add(entry, complaint)
+        out.complaint = .Some(complaint)
+    }
+    add_wide(body, entry, 0.0)
+    body
+}
+
+priv fn step_list(s: Setup) -> Obj needs { Main } {
+    let body = column(11.0, even(0.0, 0.0))
+    for step in STEPS {
+        let state = s.phase.state_of(step)
+        let row = line(10.0, false)
+        let icon = match state {
+            .Pending => symbol("circle", 13.0, REGULAR, Kit.tertiary_color(Kit.color_class()))
+            .Done => symbol("checkmark.circle.fill", 13.0, REGULAR, color(.Green))
+            .Waiting => symbol("hourglass.circle.fill", 13.0, REGULAR, color(.Orange))
+            .Failed => symbol("xmark.circle.fill", 13.0, REGULAR, color(.Red))
+            .Running => {
+                let spin = Sys.autorelease(Sys.new(Kit.progress_class()))
+                Kit.progress_style(spin, 1)
+                Kit.control_size(spin, 1)
+                Kit.progress_start(spin, .None)
+                spin
+            }
+        }
+        set_width(icon, 18.0)
+        Kit.stack_add(row, icon)
+        let words = column(2.0, even(0.0, 0.0))
+        Kit.stack_add(words, label(step.title(), 13.0, REGULAR, if state is .Pending { secondary() } else { primary() }))
+        if state is .Running && !s.note.is_empty() {
+            let note = paragraph(s.note, 10.0, secondary(), INNER_WIDTH - 56.0)
+            Kit.max_lines(note, 3)
+            Kit.stack_add(words, note)
+        }
+        Kit.stack_add(row, words)
+        Kit.stack_add(body, row)
+    }
+    card(body, card_fill(), 10.0, even(14.0, 14.0))
+}
+
+priv fn outcome(p: Phase) -> Option<Callout> {
+    match p {
+        .Idle | .Running { .. } => .None
+        .Succeeded(text) => .Some(Callout { tone: .Green, symbol: "checkmark.seal.fill", text: text.clone() })
+        .Waiting(wait) => .Some(Callout {
+            tone: .Orange, symbol: "hourglass",
+            text: if wait.is_closed() { wait.explanation() } else { "${wait.explanation()} Silo keeps checking for the next hour, and the menu bar shows when the node is ready." },
+        })
+        .Failed { text, .. } => .Some(Callout { tone: .Red, symbol: "exclamationmark.triangle.fill", text: text.clone() })
+    }
+}
+
+priv fn setup_buttons(s: Setup, target: Obj) -> Obj needs { Main } {
+    let row = line(8.0, false)
+    Kit.stack_add(row, spacer())
+    let shown: Vec<Obj> = []
+    match s.phase {
+        .Idle => {
+            shown.push(push_button("Cancel", .CloseSetup, target))
+            // No default action: Return must not start an install.
+            let title = if s.pairing is .Some(p) { "Add This Mac to ${p.host}" } else { "Add This Mac" }
+            let add = push_button(title, .AddMac, target)
+            Kit.enable(add, s.pairing is .Some(_))
+            if s.pairing is .Some(_) { Kit.bezel_color(add, Kit.accent_color(Kit.color_class())) }
+            shown.push(add)
+        }
+        .Running { .. } => shown.push(push_button("Close", .CloseSetup, target))
+        .Succeeded { .. } | .Waiting { .. } => {
+            let done = push_button("Done", .CloseSetup, target)
+            Kit.key(done, ns("\r"))
+            shown.push(done)
+        }
+        .Failed { .. } => {
+            shown.push(push_button("Close", .CloseSetup, target))
+            let again = push_button("Try Again", .TryAgain, target)
+            Kit.key(again, ns("\r"))
+            shown.push(again)
+        }
+    }
+    for b in shown {
+        Kit.control_size(b, 3)
+        Kit.stack_add(row, b)
+    }
+    row
+}
+
+pub fn setup_view(s: Setup, target: Obj) -> SetupView needs { Main } {
+    let root = column(22.0, Insets { top: 34.0, left: 28.0, bottom: 22.0, right: 28.0 })
+    set_width(root, SETUP_WIDTH)
+    let out = SetupView { view: root }
+    add_wide(root, setup_header(s), 28.0)
+    if s.phase is .Idle {
+        add_wide(root, form(s, mut out, target), 28.0)
+    } else {
+        add_wide(root, step_list(s), 28.0)
+        if outcome(s.phase) is .Some(note) { add_wide(root, note_card(note, INNER_WIDTH, 13.0, target), 28.0) }
+    }
+    add_wide(root, setup_buttons(s, target), 28.0)
+    out
+}
+
+/// Draws the window's content again, if it is open.
+pub fn fill_setup(mut s: Setup, target: Obj) needs { Main } {
+    let .Some(window) = s.window else { return }
+    let made = setup_view(s, target)
+    Kit.window_size(window, Kit.fitting_size(made.view))
+    Kit.window_content(window, made.view)
+    s.field = made.field
+    s.complaint = made.complaint
+    if made.field is .Some(field) { let _ = Kit.window_focus(window, .Some(field)) }
+}
+
+pub fn show_setup(mut s: Setup, target: Obj) needs { Main } {
+    if s.window is .None {
+        if !(s.phase is .Running { .. }) {
+            s.phase = .Idle
+            s.note = ""
+            s.pairing = .None
+        }
+        let frame = objc.CgRect.new(0.0, 0.0, SETUP_WIDTH, 400.0)
+        // Titled, closable, content under the title bar.
+        let window = Kit.window_init(Sys.alloc(Kit.window_class()), frame, 0x8003, 2, false)
+        Kit.window_release(window, false)
+        Kit.window_clear_bar(window, true)
+        Kit.window_title_hidden(window, 1)
+        Kit.set_title(window, ns("Set Up Silo Node"))
+        Kit.set_delegate(window, .Some(target))
+        s.window = .Some(window)
+        fill_setup(mut s, target)
+        Kit.window_center(window)
+    }
+    Kit.app_activate(the_app())
+    if s.window is .Some(window) { Kit.window_front(window, .None) }
+}
+
+pub fn close_setup(s: Setup) needs { Main } {
+    if s.window is .Some(window) { Kit.perform_close(window, .None) }
+}
+
+pub fn setup_closed(mut s: Setup) needs { Main } {
+    if s.window is .Some(window) {
+        Kit.set_delegate(window, .None)
+        let _ = Sys.autorelease(window)
+    }
+    s.window = .None
+    s.field = .None
+    s.complaint = .None
+}
+
+/// Reads `text` as pairing text and shows what it is.
+pub fn read_text(mut s: Setup, text: str, target: Obj) needs { Main } {
+    s.pairing = Pairing.parse(text)
+    if s.pairing is .Some(_) {
+        fill_setup(mut s, target)
+        return
+    }
+    if s.field is .Some(field) { if text_of(.Some(Kit.text(field))) != text { Kit.set_text(field, ns(text)) } }
+    if s.complaint is .Some(line) {
+        Kit.hide(line, text.trim().is_empty())
+        if s.window is .Some(window) { Kit.window_size(window, Kit.fitting_size(Kit.content_view(window))) }
+    }
+}

@@ -1,0 +1,296 @@
+/// The menu bar item and the panel it opens: what the node is doing, the Mac it runs on, and what can
+/// be done with it.
+namespace silo_node
+
+/// What the panel shows besides the snapshot.
+pub struct PanelFacts {
+    pub chip: str
+    pub version: str
+    pub at_login: bool = false
+    pub removing: bool = false
+}
+
+/// The panel's view, and the two values that change every few seconds while it is open.
+@derive(Copy)
+pub struct PanelView { pub view: Obj, pub cpu: Option<Obj> = .None, pub memory: Option<Obj> = .None }
+
+pub const PANEL_WIDTH: f64 = 320.0
+
+/// One row of a section: a symbol, a name and a value.
+priv fn info_row(icon: str, name: str, value: str, help: str) -> (Obj, Obj) needs { Main } {
+    let row = line(8.0, false)
+    let image = symbol(icon, 12.0, REGULAR, secondary())
+    set_width(image, 16.0)
+    Kit.stack_add(row, image)
+    Kit.stack_add(row, label(name, 12.0, REGULAR, primary()))
+    Kit.stack_add(row, spacer())
+    let shown = label(value, 12.0, REGULAR, secondary())
+    Kit.set_font(shown, Kit.digit_font(Kit.font_class(), 12.0, REGULAR))
+    Kit.line_break(shown, 5)
+    Kit.resistance(shown, 250.0, 0)
+    Kit.stack_add(row, shown)
+    if !help.is_empty() { Kit.tool_tip(row, ns(help)) }
+    (row, shown)
+}
+
+/// Adds a titled card of rows to `column`.
+priv fn add_section(into: Obj, title: str, rows: Vec<Obj>) needs { Main } {
+    let section = column(6.0, even(0.0, 0.0))
+    Kit.stack_add(section, label(" $title", 10.0, SEMIBOLD, secondary()))
+    let body = column(7.0, even(0.0, 0.0))
+    for row in rows { add_wide(body, row, 0.0) }
+    add_wide(section, card(body, card_fill(), 8.0, even(10.0, 9.0)), 0.0)
+    add_wide(into, section, 16.0)
+}
+
+priv fn header(s: Snapshot) -> Obj needs { Main } {
+    let row = line(12.0, false)
+    let glyph = Sys.autorelease(Sys.new(Kit.view_class()))
+    let mark = symbol(s.symbol(), 15.0, BOLD, Kit.white(Kit.color_class()))
+    Kit.add_subview(glyph, mark)
+    Kit.autoresizing(mark, false)
+    Kit.activate(Kit.equal_anchor(Kit.center_x_anchor(mark), Kit.center_x_anchor(glyph), 0.0), true)
+    Kit.activate(Kit.equal_anchor(Kit.center_y_anchor(mark), Kit.center_y_anchor(glyph), 0.0), true)
+    let disc = card(glyph, color(s.tone()), 17.0, even(0.0, 0.0))
+    set_width(disc, 34.0)
+    set_height(disc, 34.0)
+    Kit.stack_add(row, disc)
+    let words = column(2.0, even(0.0, 0.0))
+    Kit.stack_add(words, label(s.title(), 13.0, BOLD, primary()))
+    let subtitle = label(s.subtitle(), 11.0, REGULAR, secondary())
+    Kit.line_break(subtitle, 4)
+    Kit.resistance(subtitle, 250.0, 0)
+    Kit.stack_add(words, subtitle)
+    Kit.stack_add(row, words)
+    row
+}
+
+/// A tinted card with a symbol, a note and buttons.
+pub fn note_card(c: Callout, width: f64, size: f64, target: Obj) -> Obj needs { Main } {
+    let body = column(10.0, even(0.0, 0.0))
+    let row = line(8.0, true)
+    Kit.stack_add(row, symbol(c.symbol, size, REGULAR, color(c.tone)))
+    Kit.stack_add(row, paragraph(c.text, size, primary(), width - 20.0 - 8.0 - size - 8.0))
+    Kit.stack_add(body, row)
+    if c.actions.len() > 0 {
+        let buttons = line(8.0, false)
+        Kit.stack_insets(buttons, Insets { top: 0.0, left: 24.0, bottom: 0.0, right: 0.0 })
+        for (title, act) in c.actions {
+            let b = push_button(title, act, target)
+            Kit.control_size(b, 1)
+            Kit.set_font(b, Kit.font(Kit.font_class(), 11.0, REGULAR))
+            Kit.stack_add(buttons, b)
+        }
+        Kit.stack_add(body, buttons)
+    }
+    card(body, Kit.alpha(color(c.tone), 0.12), 8.0, even(10.0, 10.0))
+}
+
+priv fn login_row(on: bool, target: Obj) -> Obj needs { Main } {
+    let row = line(8.0, false)
+    Kit.stack_insets(row, even(10.0, 4.0))
+    let icon = symbol("power.circle", 13.0, REGULAR, secondary())
+    set_width(icon, ICON_WIDTH)
+    Kit.stack_add(row, icon)
+    Kit.stack_add(row, label("Open at Login", 13.0, REGULAR, primary()))
+    Kit.stack_add(row, spacer())
+    let toggle = Sys.autorelease(Sys.new(Kit.switch_class()))
+    Kit.control_size(toggle, 2)
+    Kit.set_state(toggle, if on { 1 } else { 0 })
+    Kit.set_tag(toggle, Act.LoginItem.tag())
+    Kit.set_target(toggle, target)
+    Kit.set_action(toggle, sel(c"act:"))
+    Kit.accessibility_label(toggle, ns("Open at Login"))
+    Kit.stack_add(row, toggle)
+    Kit.tool_tip(row, ns("The node runs at login either way. This brings back the menu bar item."))
+    row
+}
+
+pub fn panel_view(s: Snapshot, facts: PanelFacts, target: Obj) -> PanelView needs { Main } {
+    let root = column(14.0, Insets { top: 16.0, left: 0.0, bottom: 6.0, right: 0.0 })
+    // Each part is as wide as the panel less its own margins, so centering gives it both.
+    Kit.set_alignment(root, 9)
+    set_width(root, PANEL_WIDTH)
+    let out = PanelView { view: root }
+    add_wide(root, header(s), 16.0)
+
+    if s.status is .NotInstalled {
+        let prompt = column(12.0, even(4.0, 0.0))
+        Kit.set_alignment(prompt, 9)
+        let words = paragraph("Add this Mac to your Silo server, and it converts video for Silo with its built-in media engine.", 13.0, secondary(), PANEL_WIDTH - 40.0)
+        Kit.set_alignment(words, 1)
+        Kit.stack_add(prompt, words)
+        let begin = push_button("Set Up…", .OpenSetup, target)
+        Kit.control_size(begin, 3)
+        Kit.bezel_color(begin, Kit.accent_color(Kit.color_class()))
+        Kit.stack_add(prompt, begin)
+        add_wide(root, prompt, 16.0)
+    } else {
+        let callout: Option<Callout> = if facts.removing {
+            .Some(Callout { tone: .Blue, symbol: "trash.circle.fill", text: "Removing the Silo node… Waiting for any active streams to finish before stopping." })
+        } else { s.callout() }
+        if callout is .Some(c) { add_wide(root, note_card(c, PANEL_WIDTH - 32.0, 12.0, target), 16.0) }
+
+        if s.status is .Running | .Draining {
+            let j = s.jobs
+            let rows: Vec<Obj> = []
+            if j.total() == 0 { rows.push(info_row("film", "Conversions", "None right now", "").0) }
+            if j.video > 0 { rows.push(info_row("film", "Video", converting_text(j.video), "").0) }
+            if j.audio > 0 { rows.push(info_row("waveform", "Audio", converting_text(j.audio), "").0) }
+            if j.remux > 0 { rows.push(info_row("shippingbox", "Remux", "${j.remux}", "").0) }
+            if j.trickplay > 0 { rows.push(info_row("photo.on.rectangle", "Previews", "${j.trickplay}", "").0) }
+            if j.other > 0 { rows.push(info_row("ellipsis.circle", "Other jobs", "${j.other}", "").0) }
+            let cpu = info_row("gauge.with.dots.needle.33percent", "CPU", cpu_text(s.usage), "The node and the FFmpeg processes it runs, as a percentage of one core.")
+            let memory = info_row("memorychip", "Memory", memory_text(s.usage), "The node and the FFmpeg processes it runs.")
+            rows.push(cpu.0)
+            rows.push(memory.0)
+            out.cpu = .Some(cpu.1)
+            out.memory = .Some(memory.1)
+            add_section(root, "Activity", rows)
+        }
+
+        let rows: Vec<Obj> = []
+        if s.host is .Some(host) { rows.push(info_row("server.rack", "Server", host, "").0) }
+        if !facts.chip.is_empty() { rows.push(info_row("cpu", "Chip", facts.chip, "").0) }
+        if s.ffmpeg is .Some(ffmpeg) { rows.push(info_row("film.stack", "FFmpeg", ffmpeg, "").0) }
+        if s.folders is .Some(folders) {
+            rows.push(info_row("externaldrive.connected.to.line.below", "Shared folders", folders_text(folders), "Folders on shares this Mac mounts, which the node reads media from. Admin › Nodes lists them.").0)
+        }
+        if s.scratch_free is .Some(free) { rows.push(info_row("internaldrive", "Free space", bytes_text(free, false), "").0) }
+        if s.build is .Some(build) { rows.push(info_row("number", "Node build", build, "").0) }
+        if rows.len() > 0 { add_section(root, "This Mac", rows) }
+    }
+
+    add_wide(root, divider(), 12.0)
+    let footer = column(0.0, even(0.0, 0.0))
+    Kit.set_alignment(footer, 9)
+    if !(s.status is .NotInstalled) {
+        if s.server is .Some(_) { add_wide(footer, menu_row("Open Nodes in Silo", "arrow.up.forward.app", "", true, .OpenAdmin, target), 6.0) }
+        add_wide(footer, menu_row("Show Node Log", "doc.text.magnifyingglass", "", true, .ShowLog, target), 6.0)
+        add_wide(footer, menu_row("Restart Node", "arrow.clockwise", "", !facts.removing, .Restart, target), 6.0)
+        let remove = menu_row(if facts.removing { "Removing Node…" } else { "Remove Node from This Mac…" }, "trash", "", !facts.removing, .Remove, target)
+        add_wide(footer, remove, 6.0)
+        Kit.space_after(footer, 4.0, remove)
+        let rule = divider()
+        add_wide(footer, rule, 12.0)
+        Kit.space_after(footer, 4.0, rule)
+    }
+    add_wide(footer, login_row(facts.at_login, target), 6.0)
+    let quit = menu_row("Quit Silo Node", "xmark.circle", "⌘Q", true, .Quit, target)
+    Kit.tool_tip(quit, ns("The node keeps running after Silo Node quits."))
+    add_wide(footer, quit, 6.0)
+    if !facts.version.is_empty() {
+        let about = line(0.0, false)
+        Kit.stack_insets(about, Insets { top: 4.0, left: 10.0, bottom: 2.0, right: 0.0 })
+        Kit.stack_add(about, label("Silo Node ${facts.version}", 10.0, REGULAR, Kit.tertiary_color(Kit.color_class())))
+        Kit.stack_add(about, spacer())
+        add_wide(footer, about, 6.0)
+    }
+    add_wide(root, footer, 0.0)
+    out
+}
+
+pub fn memory_text(u: Option<Usage>) -> str needs { Sys, Kit } {
+    let .Some(usage) = u else { return "–" }
+    bytes_text(usage.memory, true)
+}
+
+/// The menu bar image: the Silo mark, dimmed without a node, with a dot when it needs attention.
+pub fn bar_image(mark: Mark) -> Obj needs { Main } {
+    let glyph = Kit.image_named(Kit.image_class(), ns("MenuBarMark")) ?? Sys.autorelease(Sys.new(Kit.image_class()))
+    // The drawing below runs whenever macOS needs the image again, so the mark must outlive this call.
+    let _ = Sys.retain(glyph)
+    let natural = Kit.image_size(glyph)
+    let height = 17.0
+    let width = if natural.height > 0.0 { natural.width / natural.height * height } else { height }
+    let dot = if mark is .Attention { 6.0 } else { 0.0 }
+    let total = width + (if dot > 0.0 { dot + 1.0 } else { 0.0 })
+    let draw = Kit.drawing() { _ =>
+        Kit.image_draw(glyph, objc.CgRect.new(0.0, 0.0, width, height), objc.CgRect.zero(), 2, if mark is .Dimmed { 0.45 } else { 1.0 })
+        if dot > 0.0 {
+            Kit.color_set(Kit.black(Kit.color_class()))
+            Kit.path_fill(Kit.oval(Kit.path_class(), objc.CgRect.new(total - dot, 1.0, dot, dot)))
+        }
+        true
+    }
+    let image = Kit.image_drawn(Kit.image_class(), objc.CgSize.new(total, height), false, draw)
+    objc.block_release(move draw)
+    Kit.image_template(image, true)
+    image
+}
+
+/// The menu bar item and its popover, which has content only while it is open.
+pub struct Bar {
+    priv item: Obj
+    priv popover: Obj
+    priv icon: Option<BarIcon> = .None
+    priv title: str = ""
+    priv live: Option<PanelView> = .None
+}
+
+pub fn make_bar(target: Obj) -> Bar needs { Main } {
+    let item = Sys.retain(Kit.bar_item(Kit.bar(Kit.bar_class()), -1.0))
+    if Kit.bar_button(item) is .Some(button) {
+        Kit.set_tag(button, Act.TogglePanel.tag())
+        Kit.set_target(button, target)
+        Kit.set_action(button, sel(c"act:"))
+        Kit.image_position(button, 7)
+        Kit.set_font(button, Kit.digit_font(Kit.font_class(), 11.0, MEDIUM))
+    }
+    let popover = Sys.new(Kit.popover_class())
+    Kit.popover_behavior(popover, 1)
+    Kit.set_delegate(popover, .Some(target))
+    Bar { item, popover }
+}
+
+pub fn Bar.is_open(b: Bar) -> bool { b.live is .Some(_) }
+
+/// States can share an icon (ready and draining, say) but not a description, so each is redrawn only
+/// when it changes.
+pub fn update_bar(mut b: Bar, s: Snapshot) needs { Main } {
+    let .Some(button) = Kit.bar_button(b.item) else { return }
+    let icon = s.bar_icon()
+    if b.icon != .Some(icon) {
+        b.icon = .Some(icon)
+        Kit.set_image(button, .Some(bar_image(icon.mark)))
+        Kit.set_title(button, ns(if icon.count > 0 { "${icon.count}" } else { "" }))
+    }
+    let title = s.title()
+    if title != b.title {
+        Kit.tool_tip(button, ns("Silo Node: $title"))
+        Kit.accessibility_label(button, ns("Silo Node, $title"))
+        b.title = title
+    }
+}
+
+/// Draws the panel's content again, in place when it is open.
+pub fn fill_panel(mut b: Bar, s: Snapshot, facts: PanelFacts, target: Obj) needs { Main } {
+    let made = panel_view(s, facts, target)
+    let controller = Sys.autorelease(Sys.new(Kit.controller_class()))
+    Kit.controller_view(controller, made.view)
+    Kit.preferred_size(controller, Kit.fitting_size(made.view))
+    Kit.set_controller(b.popover, .Some(controller))
+    b.live = .Some(made)
+}
+
+/// Updates CPU and memory alone, so a row under the pointer keeps its highlight.
+pub fn update_usage(b: Bar, u: Option<Usage>) needs { Main } {
+    let .Some(live) = b.live else { return }
+    if live.cpu is .Some(l) { Kit.set_text(l, ns(cpu_text(u))) }
+    if live.memory is .Some(l) { Kit.set_text(l, ns(memory_text(u))) }
+}
+
+pub fn show_panel(b: Bar) needs { Main } {
+    let .Some(button) = Kit.bar_button(b.item) else { return }
+    Kit.app_activate(the_app())
+    Kit.popover_show(b.popover, Kit.bounds(button), button, 1)
+}
+
+pub fn close_panel(b: Bar) needs { Main } {
+    if Kit.popover_shown(b.popover) { Kit.perform_close(b.popover, .None) }
+}
+
+pub fn panel_closed(mut b: Bar) needs { Main } {
+    b.live = .None
+    Kit.set_controller(b.popover, .None)
+}

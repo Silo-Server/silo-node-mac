@@ -1,0 +1,153 @@
+/// What the node on this Mac is doing, read from its local `GET /api/v1/health` answer.
+namespace silo_node
+
+@derive(Eq)
+pub enum Status {
+    /// No node is installed on this Mac.
+    NotInstalled
+    /// Installed, but launchd is not running it.
+    Stopped
+    /// Running, but its health route does not answer (yet).
+    NotConnected
+    /// Paired, but the server has not enabled the node yet, or the pairing ended before it did.
+    Waiting { wait: Wait }
+    /// The server refuses the node's key: the node was deleted in Admin, or its key changed.
+    KeyRejected
+    /// Finishing its streams; the server sends it no new work.
+    Draining
+    Running
+}
+
+pub fn Status.needs_attention(s: Status) -> bool {
+    match s {
+        .Stopped | .NotConnected | .KeyRejected => true
+        .Waiting { .. } => true
+        .NotInstalled | .Draining | .Running => false
+    }
+}
+
+/// The jobs the node is running, from health's `active_jobs_by_kind`.
+@derive(Copy, Eq)
+pub struct Jobs {
+    pub video: u64 = 0
+    pub audio: u64 = 0
+    pub remux: u64 = 0
+    pub trickplay: u64 = 0
+    pub other: u64 = 0
+}
+
+pub fn Jobs.total(j: Jobs) -> u64 { j.video + j.audio + j.remux + j.trickplay + j.other }
+
+/// The shared folders the server maps to this Mac (Admin › Nodes › Path mappings), from health's
+/// `path_mappings`. Health counts them and says which the node can't read without naming them; Admin
+/// names them. Titles in a folder the node can't read play on another node meanwhile.
+@derive(Copy, Eq)
+pub struct SharedFolders {
+    pub count: u64
+    /// Folders the node can't see, usually a share that isn't mounted, or one macOS holds while it
+    /// asks whether the node may read it.
+    pub missing: u64 = 0
+    /// Folders the node sees but may not read: macOS was told not to let it read network volumes
+    /// (Privacy & Security › Files & Folders).
+    pub denied: u64 = 0
+}
+
+pub fn SharedFolders.unreadable(f: SharedFolders) -> u64 { f.missing + f.denied }
+
+/// CPU and memory of the node and the FFmpeg processes it runs.
+@derive(Copy, Eq)
+pub struct Usage {
+    /// Thousandths of a percent of one core, summed over the processes, so it can pass 100,000.
+    /// `None` until a second sample.
+    pub cpu: Option<u64>
+    /// Physical footprint, the figure Activity Monitor shows as Memory.
+    pub memory: u64
+}
+
+/// One reading of the node, which the status item and the panel show.
+@derive(Eq)
+pub struct Snapshot {
+    pub status: Status = .NotInstalled
+    /// The server the node works for, and its host as `NSURL` reads it.
+    pub server: Option<str> = .None
+    pub host: Option<str> = .None
+    pub build: Option<str> = .None
+    pub jobs: Jobs = Jobs {}
+    /// Free space on the volume the node writes video to.
+    pub scratch_free: Option<u64> = .None
+    pub ffmpeg: Option<str> = .None
+    /// Absent unless the node reads media from shared folders on this Mac.
+    pub folders: Option<SharedFolders> = .None
+    /// Measured only while the panel is open.
+    pub usage: Option<Usage> = .None
+}
+
+/// A mapped shared folder can't be read while the node is in service.
+pub fn Snapshot.folders_unreadable(s: Snapshot) -> bool {
+    if s.folders is .Some(f) { s.status is .Running && f.unreadable() > 0 } else { false }
+}
+
+/// The part of a health answer the app shows.
+pub struct Health {
+    pub status: Status
+    pub build: Option<str>
+    pub jobs: Jobs
+    pub scratch_free: Option<u64>
+    pub folders: Option<SharedFolders>
+}
+
+/// How many entries an optional array under `key` holds.
+priv fn count_of(c: std.json.Cursor, key: str) -> u64 fails { std.json.Bad } {
+    let .Some(list) = c.opt_field(key)? else { return 0 }
+    let n: u64 = 0
+    while list.next_elem()? is .Some(_) { n += 1 }
+    n
+}
+
+pub fn parse_health(body: [u8]) -> Health fails { std.json.Bad } {
+    let doc = std.json.Cursor.new(body)
+    let state = doc.field("status")?.as_str()?
+    let active = doc.field("active_jobs")?.as_u64()?
+
+    let status: Status = if doc.bool_or("key_rejected", false)? {
+        .KeyRejected
+    } else if doc.opt_field("pairing")? is .Some(p) {
+        .Waiting { wait: Wait { state: p.field("state")?.as_str()?, reason: p.opt_str("reason")? } }
+    } else if state == "draining" || state == "drained" {
+        .Draining
+    } else {
+        .Running
+    }
+
+    let jobs = Jobs {}
+    if doc.opt_field("active_jobs_by_kind")? is .Some(kinds) {
+        jobs = Jobs {
+            video: kinds.u64_or("video_transcode", 0)?,
+            audio: kinds.u64_or("audio_transcode", 0)?,
+            remux: kinds.u64_or("remux", 0)?,
+            trickplay: kinds.u64_or("trickplay", 0)?,
+        }
+    }
+    if active > jobs.total() { jobs.other = active - jobs.total() }
+
+    let build: Option<str> = .None
+    if doc.opt_field("build")? is .Some(b) { build = b.opt_str("display")? }
+
+    let scratch_free: Option<u64> = .None
+    if doc.opt_field("artifacts")? is .Some(a) {
+        if a.opt_u64("fs_used_bytes")? is .Some(used) {
+            if a.opt_u64("fs_total_bytes")? is .Some(total) {
+                if total > 0 { scratch_free = .Some(if used < total { total - used } else { 0 }) }
+            }
+        }
+    }
+
+    let folders: Option<SharedFolders> = .None
+    if doc.opt_field("path_mappings")? is .Some(m) {
+        let count = m.field("count")?.as_u64()?
+        if count > 0 {
+            folders = .Some(SharedFolders { count, missing: count_of(m, "missing")?, denied: count_of(m, "denied")? })
+        }
+    }
+    Health { status, build, jobs, scratch_free, folders }
+}

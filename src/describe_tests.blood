@@ -1,0 +1,47 @@
+namespace silo_node
+
+test "every action survives the trip through a control's tag" {
+    for a in ACTS { assert Act.from_tag(a.tag()) == .Some(a) }
+    assert Act.from_tag(0) is .None && Act.from_tag(99) is .None
+}
+
+test "the menu bar counts work only while the node is in service" {
+    let busy = Snapshot { status: .Running, jobs: Jobs { video: 2, audio: 1 } }
+    assert busy.bar_icon() == BarIcon { mark: .Normal, count: 3 }
+    assert busy.title() == "Converting 3 streams"
+    assert Snapshot { status: .Draining, ..busy }.bar_icon().count == 0
+    assert Snapshot { status: .Running, jobs: Jobs { video: 1, trickplay: 1 } }.title() == "Working on 2 jobs"
+}
+
+test "a folder macOS blocks sends people to Settings, a missing one does not" {
+    let base = Snapshot { status: .Running, server: .Some("http://192.0.2.20:8096") }
+    let .Some(denied) = Snapshot { folders: .Some(SharedFolders { count: 1, denied: 1 }), ..base.clone() }.callout() else { fail NotFound {} }
+    assert denied.actions[0].1 == Act.OpenPrivacy
+    let .Some(missing) = Snapshot { folders: .Some(SharedFolders { count: 2, missing: 1 }), ..base.clone() }.callout() else { fail NotFound {} }
+    assert missing.actions.len() == 1 && missing.actions[0].1 == Act.OpenAdmin
+    assert base.callout() is .None
+    assert folders_text(SharedFolders { count: 5, missing: 1, denied: 2 }) == "3 of 5 unavailable"
+}
+
+test "CPU reads as Activity Monitor would show it" {
+    assert cpu_text(.None) == "–"
+    assert cpu_text(.Some(Usage { cpu: .None, memory: 1 })) == "–"
+    assert cpu_text(.Some(Usage { cpu: .Some(300), memory: 1 })) == "<1%"
+    assert cpu_text(.Some(Usage { cpu: .Some(0), memory: 1 })) == "0%"
+    assert cpu_text(.Some(Usage { cpu: .Some(142_600), memory: 1 })) == "143%"
+}
+
+test "an idle node is asked once a minute, and often only while the panel is open" {
+    let idle = Snapshot { status: .Running }
+    assert idle.next_check(false) == 60.0
+    assert idle.next_check(true) == 2.0
+    assert Snapshot { status: .Running, jobs: Jobs { video: 1 } }.next_check(false) == 10.0
+    assert Snapshot { status: .Stopped }.next_check(false) == 15.0
+}
+
+test "the step list shows where setup stopped" {
+    let failed = Phase.Failed { text: "x", at: .Pair }
+    assert failed.state_of(.Server) is .Done && failed.state_of(.Pair) is .Failed && failed.state_of(.Install) is .Pending
+    let waiting = Phase.Waiting(Wait { state: "failed", reason: .None })
+    assert waiting.state_of(.Install) is .Done && waiting.state_of(.Confirm) is .Waiting
+}

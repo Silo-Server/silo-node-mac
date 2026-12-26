@@ -1,0 +1,270 @@
+/// Silo Node: a menu bar item for the Silo transcode node on this Mac, and the window that sets one up.
+/// The node is its own process under launchd; the app only watches it, so quitting the app leaves the
+/// node running.
+namespace silo_node
+
+/// Shows an alert and answers whether its first button was chosen.
+priv fn ask(title: str, text: str, buttons: [str], warning: bool) -> bool needs { Main } {
+    let a = Sys.autorelease(Sys.new(Kit.alert_class()))
+    Kit.alert_title(a, ns(title))
+    Kit.alert_text(a, ns(text))
+    if warning { Kit.alert_style(a, 0) }
+    for b in buttons { let _ = Kit.alert_button(a, ns(b)) }
+    Kit.app_activate(the_app())
+    Kit.alert_run(a) == 1000
+}
+
+priv fn open_url(text: str) needs { Main } {
+    if Sys.url_new(Sys.url_class(), ns(text)) is .Some(url) { let _ = Kit.open_url(Kit.workspace(Kit.workspace_class()), url) }
+}
+
+/// A key's text in the app's Info.plist.
+priv fn app_info(key: str) -> str needs { Main } { text_of(Kit.bundle_info(Kit.bundle(Kit.bundle_class()), ns(key))) }
+
+/// Opening Silo Node at login (`SMAppService`). The node itself runs at login either way; this only
+/// brings back the menu bar item.
+const LOGIN_ON: i64 = 1
+const LOGIN_NEEDS_APPROVAL: i64 = 2
+
+priv fn login_status() -> i64 needs { Main } { Kit.login_status(Kit.login_service(Kit.login_class())) }
+
+priv fn set_login(on: bool) needs { Main } {
+    let service = Kit.login_service(Kit.login_class())
+    let error: Option<Obj> = .None
+    let ok = if on { Kit.login_on(service, mut error) } else { Kit.login_off(service, mut error) }
+    if on && login_status() == LOGIN_NEEDS_APPROVAL {
+        let go = ask("Allow Silo Node in Login Items", "macOS needs your approval before Silo Node can open at login. Turn it on in System Settings › General › Login Items & Extensions.", ["Open Login Items", "OK"], false)
+        if go { Kit.login_settings(Kit.login_class()) }
+    } else if !ok {
+        let why = if error is .Some(e) { text_of(Sys.error_text(e)) } else { "" }
+        let _ = ask(if on { "Silo Node could not be added to Login Items" } else { "Silo Node could not be removed from Login Items" }, why, ["OK"], false)
+    }
+}
+
+priv fn add_menu(bar: Obj, title: str, items: [(str, std.ffi.CStr, str)]) needs { Main } {
+    let menu = Sys.autorelease(Kit.menu_init(Sys.alloc(Kit.menu_class()), ns(title)))
+    for i in 0..items.len() { let _ = Kit.menu_add(menu, ns(items[i].0), .Some(sel(items[i].1)), ns(items[i].2)) }
+    Kit.item_submenu(Kit.menu_add(bar, ns(title), .None, ns("")), menu)
+}
+
+/// The menus an app without a visible menu bar still needs, for their shortcuts: Quit, Close, and
+/// Paste in the setup window.
+priv fn make_menus() needs { Main } {
+    let bar = Sys.autorelease(Sys.new(Kit.menu_class()))
+    let quit = [("Quit Silo Node", c"terminate:", "q")]
+    let edit = [("Undo", c"undo:", "z"), ("Cut", c"cut:", "x"), ("Copy", c"copy:", "c"), ("Paste", c"paste:", "v"), ("Select All", c"selectAll:", "a")]
+    let window = [("Close", c"performClose:", "w")]
+    add_menu(bar, "Silo Node", quit)
+    add_menu(bar, "Edit", edit)
+    add_menu(bar, "Window", window)
+    Kit.app_menu(the_app(), bar)
+}
+
+struct App {
+    install: Install
+    target: Obj
+    bar: Bar
+    setup: Setup = Setup {}
+    facts: PanelFacts
+    snapshot: Snapshot = Snapshot {}
+    /// When to look at the node next, on the clock `std.perf.now_ns` reads.
+    next_look: u64 = 0
+}
+
+priv fn look_soon(mut app: App, node: std.sync.Channel<NodeAsk>) {
+    let _ = node.try_send(.Look(app.bar.is_open()))
+    // The answer sets the real time; this one only covers a lost answer.
+    app.next_look = std.perf.now_ns() + 120_000_000_000
+}
+
+priv fn redraw_panel(mut app: App) needs { Main } {
+    if app.bar.is_open() { fill_panel(mut app.bar, app.snapshot, app.facts, app.target) }
+}
+
+priv fn open_panel(mut app: App, node: std.sync.Channel<NodeAsk>) needs { Main } {
+    app.facts.at_login = login_status() == LOGIN_ON
+    fill_panel(mut app.bar, app.snapshot, app.facts, app.target)
+    show_panel(app.bar)
+    look_soon(mut app, node)
+}
+
+/// What a restart does to the streams the node is converting.
+priv fn restart_warning(jobs: u64) -> str {
+    if jobs == 1 {
+        "It is converting a video for Silo. Restarting stops that stream."
+    } else {
+        "It is converting $jobs videos for Silo. Restarting stops those streams."
+    }
+}
+
+priv fn handle(mut app: App, act: Act, node: std.sync.Channel<NodeAsk>, jobs: std.sync.Channel<SetupAsk>) needs { Main } {
+    match act {
+        .TogglePanel => if app.bar.is_open() { close_panel(app.bar) } else { open_panel(mut app, node) }
+        .PanelClosed => {
+            panel_closed(mut app.bar)
+            look_soon(mut app, node)
+        }
+        .OpenSetup => {
+            close_panel(app.bar)
+            show_setup(mut app.setup, app.target)
+        }
+        .OpenAdmin => {
+            close_panel(app.bar)
+            if app.snapshot.server is .Some(server) {
+                if url_join(server, "admin/nodes") is .Some(url) { open_url(url) }
+            }
+        }
+        .OpenPrivacy => {
+            close_panel(app.bar)
+            open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders")
+        }
+        .ShowLog => {
+            close_panel(app.bar)
+            let _ = Kit.open_url(Kit.workspace(Kit.workspace_class()), Sys.url_file(Sys.url_class(), ns(app.install.log)))
+        }
+        .Start => if !app.facts.removing { let _ = node.try_send(.Start) }
+        .Restart => {
+            close_panel(app.bar)
+            if app.facts.removing { return }
+            let n = app.snapshot.jobs.total()
+            if n > 0 && !ask("Restart the node now?", restart_warning(n), ["Restart", "Cancel"], false) { return }
+            let _ = node.try_send(.Restart)
+        }
+        .Remove => {
+            close_panel(app.bar)
+            if app.facts.removing { return }
+            let streams = if app.snapshot.jobs.total() > 0 { " Streams it is converting now will stop." } else { "" }
+            let text = "The node stops and its files are removed. Silo stops sending video to this Mac.$streams Delete it in Admin > Nodes as well."
+            if !ask("Remove the Silo node from this Mac?", text, ["Remove", "Cancel"], true) { return }
+            app.facts.removing = true
+            let _ = jobs.try_send(.Remove)
+        }
+        .LoginItem => {
+            let on = !app.facts.at_login
+            close_panel(app.bar)
+            set_login(on)
+            app.facts.at_login = login_status() == LOGIN_ON
+        }
+        .Quit => Kit.app_quit(the_app(), .None)
+        .Reopen => if app.snapshot.status is .NotInstalled { show_setup(mut app.setup, app.target) } else if !app.bar.is_open() { open_panel(mut app, node) }
+        .SetupClosed => setup_closed(mut app.setup)
+        .TextChanged => if app.setup.field is .Some(field) { read_text(mut app.setup, text_of(.Some(Kit.text(field))), app.target) }
+        .Paste => {
+            let pasted = Kit.pasteboard_text(Kit.pasteboard(Kit.pasteboard_class()), ns("public.utf8-plain-text"))
+            if pasted is .Some(_) { read_text(mut app.setup, text_of(pasted), app.target) }
+        }
+        .ClearText => {
+            app.setup.pairing = .None
+            fill_setup(mut app.setup, app.target)
+        }
+        .CloseSetup => close_setup(app.setup)
+        .AddMac => {
+            let .Some(p) = app.setup.pairing.clone() else { return }
+            let sure = ask("Install the Silo node from ${p.host}?", "Silo Node will download software from this server and run it on this Mac. Continue only if you copied this text from your own Silo server's Admin page.", ["Install and Run", "Cancel"], false)
+            if !sure || app.setup.phase is .Running { .. } { return }
+            app.setup.server = p.host.clone()
+            app.setup.note = ""
+            app.setup.phase = .Running(.Download)
+            app.setup.pairing = .None
+            fill_setup(mut app.setup, app.target)
+            let _ = jobs.try_send(.Pair(p))
+        }
+        .TryAgain => {
+            app.setup.phase = .Idle
+            app.setup.note = ""
+            fill_setup(mut app.setup, app.target)
+        }
+    }
+}
+
+priv fn hear(mut app: App, move news: News, node: std.sync.Channel<NodeAsk>) needs { Main } {
+    match move news {
+        .Seen(seen) => {
+            app.next_look = std.perf.now_ns() + (seen.next_check(app.bar.is_open()) * 1_000_000_000.0).to_u64()
+            let usage = seen.usage
+            if seen.same_but_usage(app.snapshot) {
+                app.snapshot = move seen
+                update_usage(app.bar, usage)
+                return
+            }
+            app.snapshot = move seen
+            update_bar(mut app.bar, app.snapshot)
+            redraw_panel(mut app)
+        }
+        .Setup(phase) => {
+            app.setup.phase = move phase
+            app.setup.note = ""
+            fill_setup(mut app.setup, app.target)
+            if !(app.setup.phase is .Running { .. }) { look_soon(mut app, node) }
+        }
+        .Note(text) => {
+            app.setup.note = move text
+            fill_setup(mut app.setup, app.target)
+        }
+        .Removed(problem) => {
+            app.facts.removing = false
+            look_soon(mut app, node)
+            if problem is .Some(why) { let _ = ask("The node could not be removed", why, ["OK"], false) }
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, Main } {
+        let home = std.sys.Env.var("HOME") ?? ""
+        if home.is_empty() {
+            std.sys.Stdio.eprintln("Silo Node: HOME is not set")
+            return 1
+        }
+        let node: std.sync.Channel<NodeAsk> = std.sync.Channel.unbounded()
+        let jobs: std.sync.Channel<SetupAsk> = std.sync.Channel.unbounded()
+        let news: std.sync.Channel<News> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move news)
+        defer std.sync.Channel.release(move jobs)
+        defer std.sync.Channel.release(move node)
+        let install = Install.at(home)
+        let downloads = "$home/Library/Application Support/Silo Node"
+
+        let _ = fetch_class()
+        scope {
+            let watching = fork { provide { Sys } { watch_node(install, node, news) } }
+            let pairing = fork { provide { Sys } { run_setup(install, downloads, jobs, news) } }
+
+            let shared = the_app()
+            let app = pooled() {
+                // No Dock icon, only the menu bar item.
+                let _ = Kit.app_policy(shared, 1)
+                let target = make_target()
+                Kit.set_delegate(shared, .Some(target))
+                make_menus()
+                Kit.app_launch(shared)
+                let app = App {
+                    install: install.clone(), target, bar: make_bar(target),
+                    facts: PanelFacts { chip: chip_name(), version: app_info("CFBundleShortVersionString") },
+                }
+                update_bar(mut app.bar, app.snapshot)
+                if !install.is_installed() { show_setup(mut app.setup, target) }
+                look_soon(mut app, node)
+                app
+            }
+            // `terminate:` ends the process, so this loop has no other way out.
+            while !node.is_closed() {
+                pooled() {
+                    for act in take_acts(app.target) { handle(mut app, act, node, jobs) }
+                    while news.try_recv() is .Ok(item) { hear(mut app, move item, node) }
+                    let now = std.perf.now_ns()
+                    if now >= app.next_look { look_soon(mut app, node) }
+                    let wait = (app.next_look - std.num.min(app.next_look, std.perf.now_ns())).to_f64() / 1_000_000_000.0
+                    let until = Kit.date_in(Kit.date_class(), wait)
+                    if Kit.next_event(shared, std.u64.MAX, until, ns("kCFRunLoopDefaultMode"), true) is .Some(event) {
+                        Kit.send_event(shared, event)
+                        Kit.update_windows(shared)
+                    }
+                }
+            }
+            let _ = std.tasks.Task.join(move watching)
+            let _ = std.tasks.Task.join(move pairing)
+        }
+        0
+    }
+}

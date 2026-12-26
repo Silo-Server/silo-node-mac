@@ -1,0 +1,184 @@
+/// The Foundation, Security and C calls that are safe on any thread, and the helpers over them. AppKit
+/// calls live in `Kit`, which background tasks cannot reach.
+namespace silo_node
+
+/// An Objective-C or Core Foundation object.
+@derive(Copy)
+@repr(transparent) pub struct Obj { priv raw: u64 }
+
+/// `CC_SHA256_CTX`.
+@derive(Copy)
+@repr(C) pub struct ShaState { priv words: [u32; 26] }
+
+/// `mach_timebase_info_data_t`.
+@derive(Copy)
+@repr(C) pub struct Timebase { pub numer: u32, pub denom: u32 }
+
+/// `struct rusage_info_v4`: a UUID, then 35 counters (`<sys/resource.h>`).
+@derive(Copy)
+@repr(C) pub struct ProcUsage { priv uuid: [u64; 2], pub v: [u64; 35] }
+
+pub shareable extern service Sys {
+    fn pool_push() -> Obj = "objc_autoreleasePoolPush";
+    fn pool_pop(pool: Obj) = "objc_autoreleasePoolPop";
+    fn selector(name: std.ffi.CStr) -> objc.ObjcSel = "sel_registerName";
+    fn attach(o: Obj, key: objc.ObjcSel, value: Option<Obj>, policy: u64) = "objc_setAssociatedObject";
+    fn attached(o: Obj, key: objc.ObjcSel) -> Option<Obj> = "objc_getAssociatedObject";
+    fn class_named(name: std.ffi.CStr) -> Option<objc.ObjcClass> = "objc_getClass";
+    fn class_new(parent: objc.ObjcClass, name: std.ffi.CStr, extra: u64) -> Option<objc.ObjcClass> = "objc_allocateClassPair";
+    fn class_done(cls: objc.ObjcClass) = "objc_registerClassPair";
+    @objc_class("NSObject") fn object_class() -> objc.ObjcClass;
+
+    @objc_class("NSString") fn string_class() -> objc.ObjcClass;
+    @objc("stringWithUTF8String:") fn string_new(cls: objc.ObjcClass, text: std.ffi.CStr) -> Option<Obj>;
+    @objc("UTF8String") fn string_text(s: Obj) -> Option<str>;
+    @objc("alloc") fn alloc(cls: objc.ObjcClass) -> Obj;
+    @objc("new") fn new(cls: objc.ObjcClass) -> Obj;
+    @objc("initWithData:encoding:") fn string_from_data(s: Obj, data: Obj, encoding: u64) -> Option<Obj>;
+    fn retain(o: Obj) -> Obj = "objc_retain";
+    fn release(o: Obj) = "objc_release";
+    fn autorelease(o: Obj) -> Obj = "objc_autorelease";
+
+    @objc_class("NSURL") fn url_class() -> objc.ObjcClass;
+    @objc("URLWithString:") fn url_new(cls: objc.ObjcClass, text: Obj) -> Option<Obj>;
+    @objc("fileURLWithPath:") fn url_file(cls: objc.ObjcClass, path: Obj) -> Obj;
+    @objc("URLByAppendingPathComponent:") fn url_append(url: Obj, part: Obj) -> Option<Obj>;
+    @objc("absoluteString") fn url_text(url: Obj) -> Option<Obj>;
+    @objc("scheme") fn url_scheme(url: Obj) -> Option<Obj>;
+    @objc("host") fn url_host(url: Obj) -> Option<Obj>;
+
+    @objc_class("NSMutableArray") fn array_class() -> objc.ObjcClass;
+    @objc("addObject:") fn array_add(a: Obj, o: Obj);
+    @objc("count") fn array_count(a: Obj) -> u64;
+    @objc("objectAtIndex:") fn array_at(a: Obj, i: u64) -> Obj;
+
+    @objc_class("NSURLSessionConfiguration") fn config_class() -> objc.ObjcClass;
+    @objc("ephemeralSessionConfiguration") fn config_ephemeral(cls: objc.ObjcClass) -> Obj;
+    @objc("setURLCache:") fn config_cache(c: Obj, cache: Option<Obj>);
+    @objc("setTimeoutIntervalForRequest:") fn config_timeout(c: Obj, seconds: f64);
+    @objc("setHTTPMaximumConnectionsPerHost:") fn config_connections(c: Obj, n: i64);
+    @objc_class("NSURLSession") fn session_class() -> objc.ObjcClass;
+    @objc("sessionWithConfiguration:delegate:delegateQueue:") fn session_new(cls: objc.ObjcClass, config: Obj, delegate: Obj, queue: Option<Obj>) -> Obj;
+    @objc("finishTasksAndInvalidate") fn session_finish(session: Obj);
+    @objc("dataTaskWithURL:") fn data_task(session: Obj, url: Obj) -> Obj;
+    @objc("downloadTaskWithURL:") fn download_task(session: Obj, url: Obj) -> Obj;
+    @objc("response") fn task_response(task: Obj) -> Option<Obj>;
+    fn class_fetch(cls: objc.ObjcClass, sel: objc.ObjcSel, imp: std.ffi.CFn<fn(Obj, objc.ObjcSel, Option<Obj>, Option<Obj>, Option<Obj>) -> ()>, types: std.ffi.CStr) -> bool = "class_addMethod";
+    @c_symbol("silo_node_fetch_data") fn fetch_data_cb() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Option<Obj>, Option<Obj>, Option<Obj>) -> ()>;
+    @c_symbol("silo_node_fetch_file") fn fetch_file_cb() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Option<Obj>, Option<Obj>, Option<Obj>) -> ()>;
+    @c_symbol("silo_node_fetch_end") fn fetch_end_cb() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Option<Obj>, Option<Obj>, Option<Obj>) -> ()>;
+    @objc_class("NSMutableData") fn body_class() -> objc.ObjcClass;
+    @objc("appendData:") fn body_add(body: Obj, data: Obj);
+    @objc("resume") fn task_resume(task: Obj);
+    @objc("statusCode") fn status_code(response: Obj) -> i64;
+    @objc("localizedDescription") fn error_text(error: Obj) -> Option<Obj>;
+    @objc_class("NSFileManager") fn files_class() -> objc.ObjcClass;
+    @objc("defaultManager") fn files(cls: objc.ObjcClass) -> Obj;
+    @objc("moveItemAtURL:toURL:error:") fn files_move(files: Obj, from: Obj, to: Obj, error: Option<Obj>) -> bool;
+    fn semaphore(count: i64) -> Obj = "dispatch_semaphore_create";
+    fn semaphore_signal(s: Obj) -> i64 = "dispatch_semaphore_signal";
+    fn semaphore_wait(s: Obj, until: u64) -> i64 = "dispatch_semaphore_wait";
+
+    @objc_class("NSData") fn data_class() -> objc.ObjcClass;
+    @objc("dataWithContentsOfFile:options:error:") fn data_mapped(cls: objc.ObjcClass, path: Obj, options: u64, error: Option<Obj>) -> Option<Obj>;
+    @objc("bytes") fn data_bytes(d: Obj) -> Option<std.ffi.Ptr<u8>>;
+    @objc("length") fn data_length(d: Obj) -> u64;
+    fn sha_init(mut c: ShaState) -> i32 = "CC_SHA256_Init";
+    fn sha_update(mut c: ShaState, data: std.ffi.Ptr<u8>, len: u32) -> i32 = "CC_SHA256_Update";
+    fn sha_final(@ptr mut out: [u8], mut c: ShaState) -> i32 = "CC_SHA256_Final";
+
+    fn code_create(url: Obj, flags: u32, mut out: Option<Obj>) -> i32 = "SecStaticCodeCreateWithPath";
+    fn requirement(text: Obj, flags: u32, mut out: Option<Obj>) -> i32 = "SecRequirementCreateWithString";
+    fn code_check(code: Obj, flags: u32, rule: Option<Obj>, errors: Option<Obj>) -> i32 = "SecStaticCodeCheckValidityWithErrors";
+    fn code_info(code: Obj, flags: u32, mut out: Option<Obj>) -> i32 = "SecCodeCopySigningInformation";
+    @objc("objectForKey:") fn dict_get(d: Obj, key: Obj) -> Option<Obj>;
+    @objc("unsignedIntValue") fn number_u32(n: Obj) -> u32;
+
+    // Waking the main loop, which any thread may do.
+    @objc_class("NSApplication") fn app_class() -> objc.ObjcClass;
+    @objc("sharedApplication") fn app(cls: objc.ObjcClass) -> Obj;
+    @objc("postEvent:atStart:") fn post_event(app: Obj, event: Obj, first: bool);
+    @objc_class("NSEvent") fn event_class() -> objc.ObjcClass;
+    @objc("otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:")
+    fn event_new(cls: objc.ObjcClass, kind: u64, move at: objc.CgPoint, flags: u64, time: f64, window: i64, context: Option<Obj>, subtype: i16, a: i64, b: i64) -> Option<Obj>;
+
+    fn chmod(path: std.ffi.CStr, mode: u32) -> i32 = "chmod";
+    fn getuid() -> u32 = "getuid";
+    fn timebase(mut info: Timebase) -> i32 = "mach_timebase_info";
+    fn proc_usage(pid: i32, flavor: i32, mut info: ProcUsage) -> i32 = "proc_pid_rusage";
+    fn proc_children(pid: i32, @ptr mut pids: [i32], bytes: i32) -> i32 = "proc_listchildpids";
+    fn proc_list(kind: u32, info: u32, @ptr mut pids: [i32], bytes: i32) -> i32 = "proc_listpids";
+    fn proc_path(pid: i32, @ptr mut path: [u8], bytes: u32) -> i32 = "proc_pidpath";
+    fn sysctl(name: std.ffi.CStr, @ptr mut value: [u8], mut len: u64, new: Option<Obj>, new_len: u64) -> i32 = "sysctlbyname";
+}
+
+/// Runs `f` and then releases the objects it autoreleased.
+pub fn pooled<R: ?Discard>(f: () -> R from { f } fails E) -> R needs { Sys } fails E {
+    let pool = Sys.pool_push()
+    defer Sys.pool_pop(pool)
+    f()?
+}
+
+pub fn sel(name: std.ffi.CStr) -> objc.ObjcSel needs { Sys } { Sys.selector(name) }
+
+/// Retains `value` for as long as `owner` lives (`OBJC_ASSOCIATION_RETAIN`).
+pub fn keep_with(owner: Obj, key: std.ffi.CStr, value: Obj) needs { Sys } { Sys.attach(owner, sel(key), .Some(value), 0x301) }
+
+/// `text` as an autoreleased `NSString`, or an empty one when it holds a NUL byte.
+pub fn ns(text: str) -> Obj needs { Sys } {
+    provide { std.mem.Arena } {
+        let c = std.ffi.CStr.from_str(text) catch { std.Malformed { .. } => c"" }
+        Sys.string_new(Sys.string_class(), c) ?? Sys.autorelease(Sys.new(Sys.string_class()))
+    }
+}
+
+pub fn text_of(s: Option<Obj>) -> str needs { Sys } {
+    let .Some(o) = s else { return "" }
+    Sys.string_text(o) ?? ""
+}
+
+/// A URL's parts as `NSURL` reads them, so what the app shows is what the download contacts.
+pub struct Address { pub scheme: str, pub host: str }
+
+pub fn Address.parse(text: str) -> Option<Address> needs { Sys } {
+    let .Some(url) = Sys.url_new(Sys.url_class(), ns(text)) else { return .None }
+    .Some(Address { scheme: text_of(Sys.url_scheme(url)).lower(), host: text_of(Sys.url_host(url)) })
+}
+
+/// `base` with `path` appended, keeping any path the server is mounted under.
+pub fn url_join(base: str, path: str) -> Option<str> needs { Sys } {
+    let .Some(url) = Sys.url_new(Sys.url_class(), ns(base)) else { return .None }
+    let .Some(joined) = Sys.url_append(url, ns(path)) else { return .None }
+    .Some(text_of(Sys.url_text(joined)))
+}
+
+/// Ends the main loop's wait, so it looks at what's new.
+pub fn wake() needs { Sys } {
+    if Sys.event_new(Sys.event_class(), 15, objc.CgPoint.zero(), 0, 0.0, 0, .None, 0, 0, 0) is .Some(event) {
+        Sys.post_event(Sys.app(Sys.app_class()), event, false)
+    }
+}
+
+/// The chip, such as "Apple M2 Pro".
+pub fn chip_name() -> str needs { Sys } {
+    let buffer: [u8; 128] = [0; 128]
+    let len: u64 = 128
+    if Sys.sysctl(c"machdep.cpu.brand_string", mut buffer, mut len, .None, 0) != 0 { return "" }
+    std.text.from_utf8_lossy(buffer[..c_len(buffer)])
+}
+
+/// Lets this account run the file at `path`.
+pub fn make_runnable(path: str) -> bool needs { Sys } {
+    provide { std.mem.Arena } {
+        let c = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => return false }
+        Sys.chmod(c, 0o755) == 0
+    }
+}
+
+/// The bytes before the first NUL.
+pub fn c_len(b: [u8]) -> u64 {
+    for i in 0..b.len() {
+        if b[i] == 0 { return i }
+    }
+    b.len()
+}
