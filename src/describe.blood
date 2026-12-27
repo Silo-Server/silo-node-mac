@@ -1,7 +1,7 @@
 /// How the panel and the menu bar item describe a snapshot.
 namespace silo_node
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 pub enum Tone { Gray, Green, Blue, Orange, Red }
 
 /// What a control asks the app to do. A control carries its position in `ACTS` as its tag.
@@ -150,13 +150,6 @@ pub fn cpu_text(u: Option<Usage>) -> str {
     let .Some(cpu) = usage.cpu else { return "–" }
     if cpu > 0 && cpu < 1000 { return "<1%" }
     "${(cpu + 500) / 1000}%"
-}
-
-/// Whether only CPU and memory differ, which change at every look; the rest rarely does.
-pub fn Snapshot.same_but_usage(a: Snapshot, b: Snapshot) -> bool {
-    let x = Snapshot { usage: .None, ..a.clone() }
-    let y = Snapshot { usage: .None, ..b.clone() }
-    x == y
 }
 
 /// What the menu bar item shows; equal values draw the same image.

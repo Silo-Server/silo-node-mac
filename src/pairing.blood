@@ -22,13 +22,37 @@ pub struct Pairing {
     pub raw: str
 }
 
+/// The most the installer reads from its stdin, the line's end included.
+const INPUT_LIMIT: u64 = 65536
+
+/// Whether `text` is one JSON object that reads the same everywhere. The installer reads it with Go's JSON
+/// package, which ignores case in names and keeps the last of two fields with one name, so text with both
+/// `core` and `Core` could name one server here and pair with another.
+priv fn is_plain_object(text: [u8]) -> bool fails { std.json.Bad } {
+    let all = std.json.Cursor.new(text)
+    let .Some(fields) = all.next_doc()? else { return false }
+    if all.next_doc()? is .Some(_) { return false }
+    let names: Vec<str> = []
+    while fields.next_field()? is .Some(field) {
+        let name = field.key_str()?.lower()
+        for i in 0..name.len() {
+            // Go also takes a few letters outside ASCII for the ones they resemble.
+            if name.byte(i) >= 128 { return false }
+        }
+        if names.contains(name) { return false }
+        names.push(name)
+    }
+    true
+}
+
 pub fn Pairing.parse(text: str) -> Option<Pairing> needs { Sys } {
     let raw = text.trim()
-    if !raw.starts_with(PAIRING_PREFIX) { return .None }
-    let json = std.enc.base64_decode_vec_with(raw[PAIRING_PREFIX.len()..], .Url, .Lenient) catch {
+    if !raw.starts_with(PAIRING_PREFIX) || raw.len() >= INPUT_LIMIT { return .None }
+    let json = std.enc.base64_decode_vec_with(raw[PAIRING_PREFIX.len()..], .UrlNoPad, .Strict) catch {
         std.Malformed { .. } => return .None
     }
     try {
+        if !is_plain_object(json)? { return .None }
         let doc = std.json.Cursor.new(json)
         let core = doc.field("core")?.as_str()?
         let id = doc.field("id")?.as_str()?
@@ -40,6 +64,14 @@ pub fn Pairing.parse(text: str) -> Option<Pairing> needs { Sys } {
         if url.host.is_empty() || (url.scheme != "http" && url.scheme != "https") { return .None }
         .Some(Pairing { core, https: url.scheme == "https", host: url.host, id, sha256, pinned, raw })
     } catch { std.json.Bad { .. } => .None }
+}
+
+/// Where the server serves the node binary for this pairing. With a pinned server that is plain HTTP on
+/// the same port: the digest from Admin, not the connection, is what proves the file.
+pub fn Pairing.binary_url(p: Pairing) -> Option<str> needs { Sys } {
+    let .Some(base) = url_join(p.core, "api/v2/node-pairings/${p.id}/binary") else { return .None }
+    let url = "$base?sha256=${p.sha256}"
+    .Some(if p.pinned && p.https { "http${url["https".len()..]}" } else { url })
 }
 
 /// Plain HTTP with no pin: what the confirmation warns about.
@@ -104,6 +136,7 @@ pub enum Progress {
 /// shown, and never ends the setup.
 pub fn parse_progress(line: str) -> Option<Progress> {
     try {
+        if !is_plain_object(line)? { return .None }
         let doc = std.json.Cursor.new(line)
         let step = doc.field("step")?.as_str()?
         let text = doc.field("message")?.as_str()?

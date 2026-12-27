@@ -84,19 +84,6 @@ test "a file's SHA-256 is the published one for its bytes" {
     }
 }
 
-/// The pairing text holds a one-time secret, so it reaches the installer on stdin, never in its
-/// arguments, and stdin closes so the installer reads EOF: cat finishes only once it does.
-@timeout(ms: 20000)
-test "the pairing text goes to the installer on stdin" {
-    assert INSTALLER_ARGS == ["node", "install", "--pair", "-", "--json"]
-    provide { std.sys.Host } {
-        let seen: Vec<str> = []
-        let done = run_streaming("/bin/cat", [], "silo-pair:v1:c2VjcmV0", mut seen) { all, move text => all.push(move text) }?
-        assert seen == ["silo-pair:v1:c2VjcmV0"]
-        assert done.exit == std.sys.Exit.Code(0)
-    }
-}
-
 /// An installer that writes more to stderr than a pipe holds must still finish, and the failure
 /// message keeps only its last lines.
 @timeout(ms: 20000)

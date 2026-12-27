@@ -83,17 +83,18 @@ priv fn converse<S>(mut child: std.sys.IoChild, input: str, mut state: S, line: 
 }
 
 /// Runs `program` with `input` and a newline on its stdin, then closes it, and hands each line of its
-/// stdout to `line` as it arrives, along with `state`. Reading stdout also drains stderr, so a child that writes more than
-/// a pipe holds never blocks. A child that exits early only fails the write; its exit status and
-/// stderr then say what went wrong.
+/// stdout to `line` as it arrives, along with `state`. Reading stdout also drains stderr, so a child that
+/// writes more than a pipe holds never blocks. A child that exits early only fails the write; its exit
+/// status and stderr then say what went wrong. It fails only when the child can't start; a child lost
+/// after that ends as `Unknown`.
 pub fn run_streaming<S>(program: str, args: [str], input: str, mut state: S, line: (mut S, move str) -> () from { line }) -> Finished needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command(program)
     for a in args { std.sys.arg(mut cmd, a) }
     let child = std.sys.spawn_io(cmd, .piped())?
-    let errors = converse(mut child, input, mut state, line) catch { e => {
+    let errors = converse(mut child, input, mut state, line) catch { std.sys.IoError { .. } => {
         std.sys.IoChild.abort(move child)
-        fail e
+        return Finished { exit: .Unknown, errors: "" }
     } }
-    let exit = std.sys.IoChild.close_exit(move child)?
+    let exit = std.sys.IoChild.close_exit(move child) catch { std.sys.IoError { .. } => .Unknown }
     Finished { exit, errors }
 }

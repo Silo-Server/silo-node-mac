@@ -144,6 +144,7 @@ Package {
             "mainBundle",
             "makeFirstResponder:",
             "makeKeyAndOrderFront:",
+            "mkdtemp",
             "monospacedDigitSystemFontOfSize:weight:",
             "monospacedSystemFontOfSize:weight:",
             "moveItemAtURL:toURL:error:",

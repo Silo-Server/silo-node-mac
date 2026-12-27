@@ -74,4 +74,4 @@ Silo Node is licensed under the **GNU Affero General Public License v3.0 or late
 platform SDKs; see [LICENSE](LICENSE) and [PLATFORM-EXCEPTION.md](PLATFORM-EXCEPTION.md).
 
 The Silo name, mark, and icons are trademarks of **Silo Media L.L.C.** and are not covered by the
-AGPL; see [TRADEMARK.md](TRADEMARK.md) and [Sources/SiloNode/Assets.xcassets/NOTICE](Sources/SiloNode/Assets.xcassets/NOTICE).
+AGPL; see [TRADEMARK.md](TRADEMARK.md) and [Resources/Assets.xcassets/NOTICE](Resources/Assets.xcassets/NOTICE).

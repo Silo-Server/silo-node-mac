@@ -77,14 +77,17 @@ priv fn look_soon(mut app: App, node: std.sync.Channel<NodeAsk>) {
     app.next_look = std.perf.now_ns() + 120_000_000_000
 }
 
-priv fn redraw_panel(mut app: App) needs { Main } {
-    if app.bar.is_open() { fill_panel(mut app.bar, app.snapshot, app.facts, app.target) }
+priv fn draw_panel(mut app: App) needs { Main } {
+    app.facts.pairing = app.setup.phase is .Running { .. }
+    fill_panel(mut app.bar, app.snapshot, app.facts, app.target)
 }
+
+priv fn redraw_panel(mut app: App) needs { Main } { if app.bar.is_open() { draw_panel(mut app) } }
 
 priv fn open_panel(mut app: App, node: std.sync.Channel<NodeAsk>) needs { Main } {
     app.facts.at_login = login_status() == LOGIN_ON
-    fill_panel(mut app.bar, app.snapshot, app.facts, app.target)
-    show_panel(app.bar)
+    draw_panel(mut app)
+    show_panel(mut app.bar)
     look_soon(mut app, node)
 }
 
@@ -97,7 +100,7 @@ priv fn restart_warning(jobs: u64) -> str {
     }
 }
 
-priv fn handle(mut app: App, act: Act, node: std.sync.Channel<NodeAsk>, jobs: std.sync.Channel<SetupAsk>) needs { Main } {
+priv fn handle(mut app: App, act: Act, node: std.sync.Channel<NodeAsk>, jobs: std.sync.Channel<SetupAsk>) needs { Main, std.sys.Fs } {
     match act {
         .TogglePanel => if app.bar.is_open() { close_panel(app.bar) } else { open_panel(mut app, node) }
         .PanelClosed => {
@@ -132,7 +135,8 @@ priv fn handle(mut app: App, act: Act, node: std.sync.Channel<NodeAsk>, jobs: st
         }
         .Remove => {
             close_panel(app.bar)
-            if app.facts.removing { return }
+            // Removals wait their turn behind setup, and would take away the node it installs.
+            if app.facts.removing || app.setup.phase is .Running { .. } { return }
             let streams = if app.snapshot.jobs.total() > 0 { " Streams it is converting now will stop." } else { "" }
             let text = "The node stops and its files are removed. Silo stops sending video to this Mac.$streams Delete it in Admin > Nodes as well."
             if !ask("Remove the Silo node from this Mac?", text, ["Remove", "Cancel"], true) { return }
@@ -146,7 +150,12 @@ priv fn handle(mut app: App, act: Act, node: std.sync.Channel<NodeAsk>, jobs: st
             app.facts.at_login = login_status() == LOGIN_ON
         }
         .Quit => Kit.app_quit(the_app(), .None)
-        .Reopen => if app.snapshot.status is .NotInstalled { show_setup(mut app.setup, app.target) } else if !app.bar.is_open() { open_panel(mut app, node) }
+        .Reopen => if !app.install.is_installed() {
+            show_setup(mut app.setup, app.target)
+            look_soon(mut app, node)
+        } else if !app.bar.is_open() {
+            open_panel(mut app, node)
+        }
         .SetupClosed => setup_closed(mut app.setup)
         .TextChanged => if app.setup.field is .Some(field) { read_text(mut app.setup, text_of(.Some(Kit.text(field))), app.target) }
         .Paste => {
@@ -181,12 +190,6 @@ priv fn hear(mut app: App, move news: News, node: std.sync.Channel<NodeAsk>) nee
     match move news {
         .Seen(seen) => {
             app.next_look = std.perf.now_ns() + (seen.next_check(app.bar.is_open()) * 1_000_000_000.0).to_u64()
-            let usage = seen.usage
-            if seen.same_but_usage(app.snapshot) {
-                app.snapshot = move seen
-                update_usage(app.bar, usage)
-                return
-            }
             app.snapshot = move seen
             update_bar(mut app.bar, app.snapshot)
             redraw_panel(mut app)
@@ -195,6 +198,7 @@ priv fn hear(mut app: App, move news: News, node: std.sync.Channel<NodeAsk>) nee
             app.setup.phase = move phase
             app.setup.note = ""
             fill_setup(mut app.setup, app.target)
+            redraw_panel(mut app)
             if !(app.setup.phase is .Running { .. }) { look_soon(mut app, node) }
         }
         .Note(text) => {
@@ -203,6 +207,7 @@ priv fn hear(mut app: App, move news: News, node: std.sync.Channel<NodeAsk>) nee
         }
         .Removed(problem) => {
             app.facts.removing = false
+            redraw_panel(mut app)
             look_soon(mut app, node)
             if problem is .Some(why) { let _ = ask("The node could not be removed", why, ["OK"], false) }
         }
@@ -223,12 +228,12 @@ pub fn main() -> u8 {
         defer std.sync.Channel.release(move jobs)
         defer std.sync.Channel.release(move node)
         let install = Install.at(home)
-        let downloads = "$home/Library/Application Support/Silo Node"
+        let temp = std.sys.temp_dir()
 
         let _ = fetch_class()
         scope {
             let watching = fork { provide { Sys } { watch_node(install, node, news) } }
-            let pairing = fork { provide { Sys } { run_setup(install, downloads, jobs, news) } }
+            let pairing = fork { provide { Sys } { run_setup(install, temp, jobs, news) } }
 
             let shared = the_app()
             let app = pooled() {

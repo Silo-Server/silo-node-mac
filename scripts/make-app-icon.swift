@@ -10,7 +10,7 @@ guard arguments.count == 2, let source = NSImage(contentsOfFile: arguments[1]) e
     exit(2)
 }
 let output = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-    .appending(path: "../Sources/SiloNode/Assets.xcassets/AppIcon.appiconset").standardized
+    .appending(path: "../Resources/Assets.xcassets/AppIcon.appiconset").standardized
 
 for size in [16, 32, 128, 256, 512] {
     for scale in [1, 2] {

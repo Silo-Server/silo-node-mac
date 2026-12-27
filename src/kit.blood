@@ -461,7 +461,7 @@ pub fn menu_row(title: str, icon: str, hint: str, enabled: bool, a: Act, target:
     Kit.enable(button, enabled)
     Kit.add_subview(content, button)
     pin(button, content, even(0.0, 0.0))
-    set_height(row, 26.0)
+    set_height(row, 27.0)
 
     let area = Kit.tracking_init(Sys.alloc(Kit.tracking_class()), objc.CgRect.zero(), 0x281, row, .None)
     Kit.add_tracking(row, Sys.autorelease(area))

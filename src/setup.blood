@@ -301,11 +301,11 @@ pub fn setup_closed(mut s: Setup) needs { Main } {
 
 /// Reads `text` as pairing text and shows what it is.
 pub fn read_text(mut s: Setup, text: str, target: Obj) needs { Main } {
+    let had = s.pairing is .Some(_)
     s.pairing = Pairing.parse(text)
-    if s.pairing is .Some(_) {
-        fill_setup(mut s, target)
-        return
-    }
+    let has = s.pairing is .Some(_)
+    if had || has { fill_setup(mut s, target) }
+    if has { return }
     if s.field is .Some(field) { if text_of(.Some(Kit.text(field))) != text { Kit.set_text(field, ns(text)) } }
     if s.complaint is .Some(line) {
         Kit.hide(line, text.trim().is_empty())

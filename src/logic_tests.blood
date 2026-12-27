@@ -40,6 +40,25 @@ test "incomplete or altered pairing text is refused" {
     }
 }
 
+/// The installer reads the same text with Go's parser, which takes the last of two fields with one name and
+/// ignores case. Text the two could read differently would confirm one server and pair with another.
+test "text the installer could read differently is refused" {
+    provide { Sys } {
+        let core = "\"core\":\"http://192.0.2.10\""
+        let other = "\"http://192.0.2.66\""
+        let rest = "\"id\":\"p1\",\"sha256\":\"$DIGEST\",\"secret\":\"s\""
+        assert Pairing.parse(pairing_text("{$core,$rest,\"added\":{\"later\":[1]}}")) is .Some(_)
+
+        assert Pairing.parse(pairing_text("{$core,$rest,\"core\":$other}")) is .None
+        assert Pairing.parse(pairing_text("{$core,$rest,\"CORE\":$other}")) is .None
+        assert Pairing.parse(pairing_text("{$core,$rest,\"c\\u006fre\":$other}")) is .None
+        assert Pairing.parse(pairing_text("{$core,$rest,\"\u{017F}ecret\":\"t\"}")) is .None
+        assert Pairing.parse(pairing_text("{$core,$rest} {}")) is .None
+        assert Pairing.parse("${pairing_text("{$core,$rest}")}=") is .None
+        assert Pairing.parse(pairing_text("{$core,$rest,\"pad\":\"${std.text.repeat("x", 65536)}\"}")) is .None
+    }
+}
+
 /// The host in the confirmation must be the one contacted, not text dressed up in front of it.
 test "the host shown is the one contacted when the address carries a user name" {
     provide { Sys } {

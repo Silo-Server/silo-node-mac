@@ -102,7 +102,8 @@ pub shareable extern service Sys {
     @objc("otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:")
     fn event_new(cls: objc.ObjcClass, kind: u64, move at: objc.CgPoint, flags: u64, time: f64, window: i64, context: Option<Obj>, subtype: i16, a: i64, b: i64) -> Option<Obj>;
 
-    fn chmod(path: std.ffi.CStr, mode: u32) -> i32 = "chmod";
+    fn chmod(path: std.ffi.CStr, mode: u16) -> i32 = "chmod";
+    fn mkdtemp(@ptr mut template: [u8]) -> Option<std.ffi.Ptr<u8>> = "mkdtemp";
     fn getuid() -> u32 = "getuid";
     fn timebase(mut info: Timebase) -> i32 = "mach_timebase_info";
     fn proc_usage(pid: i32, flavor: i32, mut info: ProcUsage) -> i32 = "proc_pid_rusage";
@@ -173,6 +174,15 @@ pub fn make_runnable(path: str) -> bool needs { Sys } {
         let c = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => return false }
         Sys.chmod(c, 0o755) == 0
     }
+}
+
+/// A new folder in `parent` that only this account can open, so two setups never share a file.
+pub fn private_folder(parent: str) -> Option<str> needs { Sys } {
+    let template = "$parent/silo-node-XXXXXX\0"
+    let made: Vec<u8> = []
+    for i in 0..template.len() { made.push(template.byte(i)) }
+    if Sys.mkdtemp(mut made) is .None { return .None }
+    .Some(std.text.from_utf8_lossy(made[..c_len(made)]))
 }
 
 /// The bytes before the first NUL.

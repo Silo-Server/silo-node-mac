@@ -41,19 +41,44 @@ priv fn local_pairing(port: u64, move sha256: str) -> Pairing {
     Pairing { core: "http://127.0.0.1:$port", host: "127.0.0.1", https: false, id: "p1", sha256, pinned: false, raw: "silo-pair:v1:x" }
 }
 
-/// What `fetch_node` refuses `p` for. The server takes one request at a time and needs a moment between
-/// them, so this asks again until the answer is `want`, or gives the last one.
-priv fn refusal_of(p: Pairing, dir: str, want: str) -> str needs { std.sys.Fs, std.sys.Clock, Sys } {
+/// Why `fetch_node` refuses `p`. The server takes one request at a time and needs a moment between them,
+/// so only a refused connection is tried again; any other answer is the result.
+priv fn refusal_of(p: Pairing, dir: str) -> str needs { std.sys.Fs, std.sys.Clock, Sys } {
+    let closed = try { let _ = get("http://127.0.0.1:48739/", 2.0)?; "" } catch { NoAnswer { message } => message }
     let last = ""
     for _ in 0..50u64 {
         last = try {
             let _ = fetch_node(p, dir, NODE_REQUIREMENT, { _ => {} })?
             "installed"
         } catch { SetupFailed { message } => message }
-        if last == want { return last }
+        if last != closed { return last }
         std.time.sleep(std.time.millis(20))
     }
     last
+}
+
+/// Admin's digest goes with the request, a path the server is mounted under stays, and a pinned server is
+/// asked over plain HTTP, since macOS would refuse its certificate.
+test "the download asks the server Admin named for the build Admin named" {
+    provide { Sys } {
+        let plain = local_pairing(8090, "ab")
+        assert (plain.binary_url() ?? "") == "http://127.0.0.1:8090/api/v2/node-pairings/p1/binary?sha256=ab"
+        let pinned = Pairing { core: "https://192.0.2.10:8090/silo", https: true, pinned: true, ..plain.clone() }
+        assert (pinned.binary_url() ?? "") == "http://192.0.2.10:8090/silo/api/v2/node-pairings/p1/binary?sha256=ab"
+        let public = Pairing { pinned: false, ..pinned.clone() }
+        assert (public.binary_url() ?? "").starts_with("https://192.0.2.10:8090/silo/")
+    }
+}
+
+test "each setup gets a folder of its own" {
+    provide { std.sys.Host, Sys } {
+        let dir = std.r#test.TempDir.with_prefix("silo-private")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let first = private_folder(dir.path()) ?? ""
+        let second = private_folder(dir.path()) ?? ""
+        assert first != second && std.sys.Fs.list(dir.path())?.len() == 2
+        assert private_folder("${dir.path()}/missing") is .None
+    }
 }
 
 /// Nothing downloaded may be left behind to run when a check fails.
@@ -62,14 +87,13 @@ test "a download that fails a check is reported and deleted" {
     provide { std.sys.Host, Sys } {
         let dir = std.r#test.TempDir.with_prefix("silo-fetch")?
         defer std.r#test.TempDir.close_quiet(move dir)
-        let into = "${dir.path()}/Silo Node"
+        let .Some(into) = private_folder(dir.path()) else { fail NotFound {} }
         let server = serve(dir.path(), 48732, http("200 OK", "abc"))?
-        let mismatch = "The downloaded node doesn't match the one Admin named. Nothing was installed."
-        let wrong = refusal_of(local_pairing(48732, "00"), into, mismatch)
+        let wrong = refusal_of(local_pairing(48732, "00"), into)
         let digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        let unsigned = refusal_of(local_pairing(48732, digest), into, Untrusted.WrongSignature.message())
+        let unsigned = refusal_of(local_pairing(48732, digest), into)
         std.sys.IoChild.abort(move server)
-        assert wrong == mismatch
+        assert wrong == "The downloaded node doesn't match the one Admin named. Nothing was installed."
         assert unsigned == Untrusted.WrongSignature.message()
         assert std.sys.Fs.list(into)?.len() == 0
     }
@@ -81,9 +105,8 @@ test "an expired pairing says to start again" {
         let dir = std.r#test.TempDir.with_prefix("silo-expired")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let server = serve(dir.path(), 48733, http("404 Not Found", "gone"))?
-        let expired = "This pairing has expired or was already used. Start Add a Mac again in Admin."
-        let why = refusal_of(local_pairing(48733, "00"), "${dir.path()}/into", expired)
+        let why = refusal_of(local_pairing(48733, "00"), dir.path())
         std.sys.IoChild.abort(move server)
-        assert why == expired
+        assert why == "This pairing has expired or was already used. Start Add a Mac again in Admin."
     }
 }

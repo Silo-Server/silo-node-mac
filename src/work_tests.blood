@@ -17,6 +17,16 @@ priv fn install_with(script: str) -> (Phase, Vec<Step>) needs { std.sys.Fs, std.
     (move phase, move steps)
 }
 
+/// The pairing text holds a one-time secret, so the installer gets it on stdin, never in its arguments, and
+/// stdin closes after it. A script that sees anything else exits 1.
+@timeout(ms: 20000)
+test "the pairing text goes to the installer on stdin alone" {
+    provide { std.sys.Host } {
+        let (phase, _) = install_with("[ \"$$*\" = 'node install --pair - --json' ] && [ \"$$(cat)\" = 'silo-pair:v1:x' ] && echo '{\"step\":\"done\",\"message\":\"Ready.\"}'")?
+        assert phase == Phase.Succeeded("Ready.")
+    }
+}
+
 @timeout(ms: 20000)
 test "an install that works ends with the installer's own words" {
     provide { std.sys.Host } {

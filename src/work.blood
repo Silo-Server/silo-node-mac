@@ -71,19 +71,12 @@ pub fn watch_node(i: Install, asks: std.sync.Channel<NodeAsk>, news: std.sync.Ch
 pub struct SetupFailed { pub message: str }
 
 /// Downloads the node binary the server serves for `p` into `dir` and checks it against the digest in
-/// the pairing text and Silo's code signature. With a pinned server the download uses plain HTTP on the
-/// same port: the digest from Admin, not the connection, is what proves the file.
+/// the pairing text and Silo's code signature.
 pub fn fetch_node(p: Pairing, dir: str, rule: str, note: str -> () from { note }) -> str needs { std.sys.Fs, Sys } fails { SetupFailed } {
-    let .Some(base) = url_join(p.core, "api/v2/node-pairings/${p.id}/binary") else { fail SetupFailed { message: BAD_ADDRESS } }
-    let url = "$base?sha256=${p.sha256}"
-    if p.pinned && p.https { url = "http${url["https".len()..]}" }
-
-    let fresh = "$dir/silo.download"
+    let .Some(url) = p.binary_url() else { fail SetupFailed { message: BAD_ADDRESS } }
     let binary = "$dir/silo"
-    std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => fail SetupFailed { message: NOT_SAVED } }
-    std.sys.Fs.remove(fresh) catch { std.sys.IoError { .. } => {} }
-    errdefer discard(fresh)
-    let status = download(url, fresh) catch { NoAnswer { message } => fail SetupFailed { message } }
+    errdefer discard(binary)
+    let status = download(url, binary) catch { NoAnswer { message } => fail SetupFailed { message } }
     if status != 200 {
         fail SetupFailed { message: match status {
             409 => "The server is on another build now. Copy the pairing text again from Admin."
@@ -92,18 +85,17 @@ pub fn fetch_node(p: Pairing, dir: str, rule: str, note: str -> () from { note }
         } }
     }
     note("Checking the download…")
-    if sha256_file(fresh) != .Some(p.sha256.clone()) {
+    if sha256_file(binary) != .Some(p.sha256.clone()) {
         fail SetupFailed { message: "The downloaded node doesn't match the one Admin named. Nothing was installed." }
     }
     note("Checking Silo's signature…")
-    verify_signature(fresh, rule, true) catch { why => fail SetupFailed { message: why.message() } }
-    if !make_runnable(fresh) { fail SetupFailed { message: NOT_SAVED } }
-    std.sys.Fs.rename(fresh, binary) catch { std.sys.IoError { .. } => fail SetupFailed { message: NOT_SAVED } }
+    verify_signature(binary, rule, true) catch { why => fail SetupFailed { message: why.message() } }
+    if !make_runnable(binary) { fail SetupFailed { message: NOT_SAVED } }
     binary
 }
 
 priv fn discard(path: str) needs { std.sys.Fs } {
-    std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => {} }
+    std.sys.Fs.remove_tree(path) catch { std.sys.IoError { .. } => {} }
 }
 
 /// What the installer has said so far.
@@ -146,25 +138,30 @@ pub fn install_node(binary: str, raw: str, tell: (move News) -> () from { tell }
     verdict(heard, ended)
 }
 
-/// Pairs this Mac: downloads and checks the node binary, then runs its installer.
-priv fn pair(p: Pairing, dir: str, news: std.sync.Channel<News>) needs { std.sys.Fs, std.sys.Process, Sys } {
+/// Pairs this Mac: downloads and checks the node binary in a folder of its own under `temp`, then runs its
+/// installer.
+priv fn pair(p: Pairing, temp: str, news: std.sync.Channel<News>) needs { std.sys.Fs, std.sys.Process, Sys } {
     tell(news, .Setup(.Running(.Download)))
+    let .Some(dir) = private_folder(temp) else {
+        tell(news, .Setup(.Failed { text: NOT_SAVED, at: .Download }))
+        return
+    }
+    // The installer copies the binary into the node's own folder; a retry downloads it again.
+    defer discard(dir)
     let binary = fetch_node(p, dir, NODE_REQUIREMENT, { text => tell(news, .Note(text.clone())) }) catch {
         SetupFailed { message } => {
             tell(news, .Setup(.Failed { text: installer_error(message), at: .Download }))
             return
         }
     }
-    // The installer copies the binary into the node's own directory; a retry downloads it again.
-    defer discard(binary)
     tell(news, .Setup(install_node(binary, p.raw) { move item => tell(news, move item) }))
 }
 
-pub fn run_setup(i: Install, dir: str, asks: std.sync.Channel<SetupAsk>, news: std.sync.Channel<News>) needs { std.sys.Fs, std.sys.Process, Sys } {
+pub fn run_setup(i: Install, temp: str, asks: std.sync.Channel<SetupAsk>, news: std.sync.Channel<News>) needs { std.sys.Fs, std.sys.Process, Sys } {
     while (try asks.recv()).ok() is .Some(ask) {
         pooled() {
             match ask {
-                .Pair(pairing) => pair(pairing, dir, news)
+                .Pair(pairing) => pair(pairing, temp, news)
                 .Remove => tell(news, .Removed(uninstall_node(i)))
             }
         }
