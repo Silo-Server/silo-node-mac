@@ -51,6 +51,7 @@ test "text the installer could read differently is refused" {
 
         assert Pairing.parse(pairing_text("{$core,$rest,\"core\":$other}")) is .None
         assert Pairing.parse(pairing_text("{$core,$rest,\"CORE\":$other}")) is .None
+        assert Pairing.parse(pairing_text("{$core,$rest,\"SPKI\":\"n4bQ\"}")) is .None
         assert Pairing.parse(pairing_text("{$core,$rest,\"c\\u006fre\":$other}")) is .None
         assert Pairing.parse(pairing_text("{$core,$rest,\"\u{017F}ecret\":\"t\"}")) is .None
         assert Pairing.parse(pairing_text("{$core,$rest} {}")) is .None

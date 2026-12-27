@@ -27,19 +27,19 @@ const INPUT_LIMIT: u64 = 65536
 
 /// Whether `text` is one JSON object that reads the same everywhere. The installer reads it with Go's JSON
 /// package, which ignores case in names and keeps the last of two fields with one name, so text with both
-/// `core` and `Core` could name one server here and pair with another.
+/// `core` and `Core` could name one server here and pair with another. Silo writes every name in lowercase.
 priv fn is_plain_object(text: [u8]) -> bool fails { std.json.Bad } {
     let all = std.json.Cursor.new(text)
     let .Some(fields) = all.next_doc()? else { return false }
     if all.next_doc()? is .Some(_) { return false }
     let names: Vec<str> = []
     while fields.next_field()? is .Some(field) {
-        let name = field.key_str()?.lower()
+        let name = field.key_str()?
         for i in 0..name.len() {
             // Go also takes a few letters outside ASCII for the ones they resemble.
             if name.byte(i) >= 128 { return false }
         }
-        if names.contains(name) { return false }
+        if name != name.lower() || names.contains(name) { return false }
         names.push(name)
     }
     true

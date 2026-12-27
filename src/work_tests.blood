@@ -22,7 +22,7 @@ priv fn install_with(script: str) -> (Phase, Vec<Step>) needs { std.sys.Fs, std.
 @timeout(ms: 20000)
 test "the pairing text goes to the installer on stdin alone" {
     provide { std.sys.Host } {
-        let (phase, _) = install_with("[ \"$$*\" = 'node install --pair - --json' ] && [ \"$$(cat)\" = 'silo-pair:v1:x' ] && echo '{\"step\":\"done\",\"message\":\"Ready.\"}'")?
+        let (phase, _) = install_with("[ $$# = 5 ] && [ \"$$*\" = 'node install --pair - --json' ] && [ \"$$(cat)\" = 'silo-pair:v1:x' ] && echo '{\"step\":\"done\",\"message\":\"Ready.\"}'")?
         assert phase == Phase.Succeeded("Ready.")
     }
 }
