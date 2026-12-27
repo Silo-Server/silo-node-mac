@@ -18,10 +18,15 @@ struct PairingText: Equatable, Sendable {
     let sha256: String
     let spki: String?
     let secret: String
-    /// The text as given, written unchanged to the stdin of
-    /// `silo node install --pair -`. It holds the secret, so never put it in
-    /// arguments or logs.
-    let raw: String
+    /// The text for the stdin of `silo node install --pair -`, written from
+    /// the fields read here. It holds the secret, so never put it in arguments
+    /// or logs.
+    ///
+    /// The installer reads it with Go's JSON parser, which ignores case in
+    /// field names and keeps the last of two fields with one name. Handing it
+    /// the text as pasted would let `core` name one server in the confirmation
+    /// and `Core` another to pair with.
+    let installerText: String
 
     private struct Payload: Decodable {
         let core: String
@@ -35,7 +40,11 @@ struct PairingText: Equatable, Sendable {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix(Self.prefix),
               let json = Self.base64URLDecode(String(trimmed.dropFirst(Self.prefix.count))),
-              let payload = try? JSONDecoder().decode(Payload.self, from: json),
+              let fields = try? JSONSerialization.jsonObject(with: json) as? [String: Any],
+              // Silo writes every name in lowercase ASCII.
+              fields.keys.allSatisfy({ $0.allSatisfy { $0.isASCII && !$0.isUppercase } }),
+              let read = try? JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]),
+              let payload = try? JSONDecoder().decode(Payload.self, from: read),
               let core = URL(string: payload.core), let scheme = core.scheme?.lowercased(),
               scheme == "http" || scheme == "https", core.host() != nil,
               !payload.id.isEmpty, !payload.secret.isEmpty else { return nil }
@@ -46,7 +55,7 @@ struct PairingText: Equatable, Sendable {
         sha256 = digest
         spki = payload.spki.flatMap { $0.isEmpty ? nil : $0 }
         secret = payload.secret
-        raw = trimmed
+        installerText = Self.prefix + Self.base64URLEncode(read)
     }
 
     /// Where the node binary for this pairing is downloaded from.
@@ -60,7 +69,12 @@ struct PairingText: Equatable, Sendable {
     /// Plain HTTP with no pin: what the confirmation warns about.
     var isUnencrypted: Bool { core.scheme?.lowercased() == "http" && spki == nil }
 
-    private static func base64URLDecode(_ text: String) -> Data? {
+    private static func base64URLEncode(_ data: Data) -> String {
+        data.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    static func base64URLDecode(_ text: String) -> Data? {
         var base64 = text.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         base64 += String(repeating: "=", count: (4 - base64.count % 4) % 4)
         return Data(base64Encoded: base64)

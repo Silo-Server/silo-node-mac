@@ -61,14 +61,10 @@ final class PairingRunner {
         return false
     }
 
-    private let workDirectory: URL
     private let verifier: CodeSignatureVerifier
     private let session: URLSession
 
-    init(workDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
-        .appending(path: "Library/Application Support/Silo Node", directoryHint: .isDirectory),
-         verifier: CodeSignatureVerifier = CodeSignatureVerifier()) {
-        self.workDirectory = workDirectory
+    init(verifier: CodeSignatureVerifier = CodeSignatureVerifier()) {
         self.verifier = verifier
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil
@@ -100,20 +96,25 @@ final class PairingRunner {
         var step = Step.download
         phase = .running(step)
         do {
-            let binary = try await download(pairing)
-            // The installer copies the binary into the node's own directory;
-            // a retry downloads it again.
-            defer { try? FileManager.default.removeItem(at: binary) }
+            // A folder of this setup's own, so no other setup can replace the
+            // binary between its checks and its run. The installer copies the
+            // binary into the node's own directory; a retry downloads it again.
+            let folder = FileManager.default.temporaryDirectory
+                .appending(path: "silo-node-\(UUID().uuidString)", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let binary = try await download(pairing, into: folder)
             try await install(binary: binary, pairing: pairing) { step = $0 }
         } catch {
             phase = .failed(error.localizedDescription, at: step)
         }
     }
 
-    /// The binary, downloaded and checked. With a pinned server the download
-    /// uses plain HTTP on the same port: the digest from Admin, not the
-    /// connection, is what proves the file.
-    private func download(_ pairing: PairingText) async throws -> URL {
+    /// The binary, downloaded, checked and moved into `folder`. With a pinned
+    /// server the download uses plain HTTP on the same port: the digest from
+    /// Admin, not the connection, is what proves the file.
+    private func download(_ pairing: PairingText, into folder: URL) async throws -> URL {
         var url = pairing.binaryURL
         if pairing.spki != nil, var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
            components.scheme == "https" {
@@ -137,9 +138,7 @@ final class PairingRunner {
         note = "Checking Silo's signature…"
         let verifier = self.verifier
         try await Task.detached(priority: .userInitiated) { try verifier.verify(binary: temporary) }.value
-        try FileManager.default.createDirectory(at: workDirectory, withIntermediateDirectories: true)
-        let binary = workDirectory.appending(path: "silo")
-        try? FileManager.default.removeItem(at: binary)
+        let binary = folder.appending(path: "silo")
         try FileManager.default.moveItem(at: temporary, to: binary)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binary.path)
         return binary
@@ -175,7 +174,7 @@ final class PairingRunner {
 
         note = nil
         try process.run()
-        Self.send(pairing.raw, to: stdin.fileHandleForWriting)
+        Self.send(pairing.installerText, to: stdin.fileHandleForWriting)
         // Read stderr while the installer runs: an installer that writes more
         // than the pipe holds would otherwise block, and the window with it.
         let errorOutput = stderr.fileHandleForReading
