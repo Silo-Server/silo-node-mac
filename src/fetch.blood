@@ -8,6 +8,8 @@ pub struct NoAnswer { pub message: str }
 
 pub struct Reply { pub status: i64, pub body: str }
 
+pub const BAD_ADDRESS: str = "The server address in the pairing text isn't valid."
+pub const NOT_SAVED: str = "The download couldn't be saved on this Mac. Check free disk space and permissions."
 const WAIT_FOREVER: u64 = std.u64.MAX
 const UTF8: u64 = 4
 
@@ -31,7 +33,7 @@ pub fn on_fetch_file(this: Obj, cmd: objc.ObjcSel, session: Option<Obj>, task: O
         let .Some(from) = file else { return }
         let .Some(to) = Sys.attached(this, sel(c"siloPlace")) else { return }
         if !Sys.files_move(Sys.files(Sys.files_class()), from, to, .None) {
-            keep_with(this, c"siloProblem", ns("The download could not be saved on this Mac."))
+            keep_with(this, c"siloProblem", ns(NOT_SAVED))
         }
     }
 }
@@ -79,7 +81,7 @@ priv fn finish(f: Fetch, task: Obj) -> i64 needs { Sys } fails { NoAnswer } {
 
 pub fn get(url: str, timeout: f64) -> Reply needs { Sys } fails { NoAnswer } {
     pooled() {
-        let .Some(target) = Sys.url_new(Sys.url_class(), ns(url)) else { fail NoAnswer { message: "The address isn't valid." } }
+        let .Some(target) = Sys.url_new(Sys.url_class(), ns(url)) else { fail NoAnswer { message: BAD_ADDRESS } }
         let f = open_fetch(timeout)
         defer Sys.session_finish(f.session)
         let body = Sys.autorelease(Sys.new(Sys.body_class()))
@@ -95,7 +97,7 @@ pub fn get(url: str, timeout: f64) -> Reply needs { Sys } fails { NoAnswer } {
 /// Downloads `url` to the file `to`, which must not exist, and answers the HTTP status.
 pub fn download(url: str, to: str) -> i64 needs { Sys } fails { NoAnswer } {
     pooled() {
-        let .Some(target) = Sys.url_new(Sys.url_class(), ns(url)) else { fail NoAnswer { message: "The address isn't valid." } }
+        let .Some(target) = Sys.url_new(Sys.url_class(), ns(url)) else { fail NoAnswer { message: BAD_ADDRESS } }
         let f = open_fetch(60.0)
         defer Sys.session_finish(f.session)
         keep_with(f.delegate, c"siloPlace", Sys.url_file(Sys.url_class(), ns(to)))

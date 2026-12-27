@@ -74,13 +74,13 @@ pub struct SetupFailed { pub message: str }
 /// the pairing text and Silo's code signature. With a pinned server the download uses plain HTTP on the
 /// same port: the digest from Admin, not the connection, is what proves the file.
 pub fn fetch_node(p: Pairing, dir: str, rule: str, note: str -> () from { note }) -> str needs { std.sys.Fs, Sys } fails { SetupFailed } {
-    let .Some(base) = url_join(p.core, "api/v2/node-pairings/${p.id}/binary") else { fail SetupFailed { message: "The server's address isn't valid." } }
+    let .Some(base) = url_join(p.core, "api/v2/node-pairings/${p.id}/binary") else { fail SetupFailed { message: BAD_ADDRESS } }
     let url = "$base?sha256=${p.sha256}"
     if p.pinned && p.https { url = "http${url["https".len()..]}" }
 
     let fresh = "$dir/silo.download"
     let binary = "$dir/silo"
-    std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => fail SetupFailed { message: "The download could not be saved on this Mac." } }
+    std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => fail SetupFailed { message: NOT_SAVED } }
     std.sys.Fs.remove(fresh) catch { std.sys.IoError { .. } => {} }
     errdefer discard(fresh)
     let status = download(url, fresh) catch { NoAnswer { message } => fail SetupFailed { message } }
@@ -97,8 +97,8 @@ pub fn fetch_node(p: Pairing, dir: str, rule: str, note: str -> () from { note }
     }
     note("Checking Silo's signature…")
     verify_signature(fresh, rule, true) catch { why => fail SetupFailed { message: why.message() } }
-    if !make_runnable(fresh) { fail SetupFailed { message: "The download could not be saved on this Mac." } }
-    std.sys.Fs.rename(fresh, binary) catch { std.sys.IoError { .. } => fail SetupFailed { message: "The download could not be saved on this Mac." } }
+    if !make_runnable(fresh) { fail SetupFailed { message: NOT_SAVED } }
+    std.sys.Fs.rename(fresh, binary) catch { std.sys.IoError { .. } => fail SetupFailed { message: NOT_SAVED } }
     binary
 }
 
@@ -119,7 +119,7 @@ priv fn verdict(heard: Heard, ended: Finished) -> Phase {
     if heard.wait is .Some(w) { return .Waiting(w.clone()) }
     if ended.exit == std.sys.Exit.Code(0) { return .Succeeded(heard.done.clone()) }
     .Failed {
-        text: if ended.errors.is_empty() { "The installer stopped with an error." } else { installer_error(ended.errors) },
+        text: if ended.errors.is_empty() { "The installer stopped with an error and gave no details." } else { installer_error(ended.errors) },
         at: heard.step,
     }
 }
@@ -141,7 +141,7 @@ pub fn install_node(binary: str, raw: str, tell: (move News) -> () from { tell }
             }
         }?
     } catch {
-        std.sys.IoError { .. } => return .Failed { text: "The installer could not be run on this Mac.", at: heard.step }
+        std.sys.IoError { .. } => return .Failed { text: "macOS couldn't start the downloaded installer.", at: heard.step }
     }
     verdict(heard, ended)
 }

@@ -487,8 +487,7 @@ priv fn paint_row(row: Obj, inside: bool) needs { Main } {
     Kit.attribute(styled, ns("NSColor"), ink, all)
     Kit.attribute(styled, ns("NSFont"), Kit.font(Kit.font_class(), 13.0, REGULAR), all)
     let indent = Sys.autorelease(Sys.new(Kit.paragraph_class()))
-    // A borderless button insets its title by 2 points.
-    Kit.first_indent(indent, TITLE_LEFT - 2.0)
+    Kit.first_indent(indent, TITLE_LEFT)
     Kit.attribute(styled, ns("NSParagraphStyle"), indent, all)
     Kit.attributed_title(button, styled)
 }

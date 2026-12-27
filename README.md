@@ -29,11 +29,11 @@ when the node does not answer.
 
 The app is written in [Blood](https://github.com/anomalyco/blood) and calls AppKit, Foundation, and
 Security directly, with no Swift or Objective-C source. Blood is pre-alpha and changes between
-releases, so `package.blood` pins one version, and `scripts/install-blood.sh` installs it and checks
-its SHA-256.
+releases. `package.blood` pins the compiler version, and `scripts/install-blood.sh` installs it and
+checks its SHA-256.
 
 Downloads, certificate checks, SHA-256, and code signature checks are macOS's own (`NSURLSession`,
-CommonCrypto, Security). The app uses none of Blood's TLS or cryptography, which are unaudited.
+CommonCrypto, Security). Blood's TLS and cryptography are unaudited, so the app does not use them.
 
 Needs Xcode 16 or later.
 
@@ -43,8 +43,8 @@ scripts/test.sh     # checks and unit tests
 scripts/build.sh    # build/Silo Node.app, signed ad hoc
 ```
 
-After a build, `scripts/previews.sh` draws every state of the panel, the setup window, and the menu
-bar item, light and dark, to PNG files. It needs no Screen Recording permission:
+After `scripts/build.sh`, `scripts/previews.sh` draws every state of the panel, the setup window,
+and the menu bar item (light and dark) to PNG files without Screen Recording permission:
 
 ```sh
 scripts/previews.sh /tmp/previews
