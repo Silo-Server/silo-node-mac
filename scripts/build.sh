@@ -19,6 +19,8 @@ app="build/Silo Node.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 export MACOSX_DEPLOYMENT_TARGET=15.0
+# The packages package.lock pins; nothing to do once they are cached.
+blood pkg fetch >/dev/null
 blood build silo_node.main ${mode[@]+"${mode[@]}"} -o "$app/Contents/MacOS/Silo Node"
 xcrun actool Resources/Assets.xcassets --compile "$app/Contents/Resources" --platform macosx \
   --minimum-deployment-target 15.0 --app-icon AppIcon --output-partial-info-plist build/icon.plist >/dev/null
