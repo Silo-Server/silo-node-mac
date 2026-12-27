@@ -181,8 +181,9 @@ tmp_dir="$(mktemp -d)"
 trap 'rm -rf "$tmp_dir"' EXIT
 
 cd "$repo_root"
-scripts/build.sh --version "$marketing_version" --build-number "$build_number"
-app_src="${repo_root}/build/Silo Node.app"
+# In a folder of this run's own, so no other build can replace the app before it is signed.
+scripts/build.sh --version "$marketing_version" --build-number "$build_number" --out "${tmp_dir}/build"
+app_src="${tmp_dir}/build/Silo Node.app"
 
 stage_dir="${tmp_dir}/dmg-stage"
 mkdir -p "$stage_dir"
