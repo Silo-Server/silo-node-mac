@@ -108,19 +108,13 @@ test "an installer that exits without reading stdin reports its own error" {
     }
 }
 
+/// A quiet shell with a busy child stands in for the node and its FFmpeg: ksh, since nothing else on a Mac
+/// runs it, so the path finds this one.
 test "the sampler measures a running process and its children, then notices it is gone" {
     provide { std.sys.Host, Sys } {
-        let dir = std.r#test.TempDir.with_prefix("silo-usage")?
-        defer std.r#test.TempDir.close_quiet(move dir)
-        // A copy, so the path is this test's alone. It keeps a child busy for the CPU reading.
-        let shell = std.sys.Fs.resolve(dir.path())?
-        shell.push("/busy")
-        let _ = std.sys.Fs.copy_file("/bin/bash", shell)?
-        let _ = std.sys.Process.run(std.sys.Command { args: ["755", shell.clone()], ..std.sys.command("/bin/chmod") })?
-        // macOS kills a copied system program until it has a signature of its own.
-        let _ = std.sys.Process.run(std.sys.Command { args: ["--force", "--sign", "-", shell.clone()], ..std.sys.command("/usr/bin/codesign") })?
+        let shell = "/bin/ksh"
         let cmd = std.sys.command(shell)
-        for a in ["-c", "(while :; do :; done) & wait"] { std.sys.arg(mut cmd, a) }
+        for a in ["-c", "/usr/bin/yes >/dev/null & wait"] { std.sys.arg(mut cmd, a) }
         let child = std.sys.spawn_io(cmd, .piped())?
         let sampler = Sampler {}
         let first: Option<Usage> = .None
