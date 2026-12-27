@@ -111,17 +111,9 @@ final class PairingRunner {
         }
     }
 
-    /// The binary, downloaded, checked and moved into `folder`. With a pinned
-    /// server the download uses plain HTTP on the same port: the digest from
-    /// Admin, not the connection, is what proves the file.
+    /// The binary, downloaded, checked and moved into `folder`.
     private func download(_ pairing: PairingText, into folder: URL) async throws -> URL {
-        var url = pairing.binaryURL
-        if pairing.spki != nil, var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-           components.scheme == "https" {
-            components.scheme = "http"
-            url = components.url ?? url
-        }
-        let (temporary, response) = try await session.download(from: url)
+        let (temporary, response) = try await session.download(from: pairing.binaryURL)
         defer { try? FileManager.default.removeItem(at: temporary) }
         guard let http = response as? HTTPURLResponse else { throw PairingError.download("The server didn't answer.") }
         switch http.statusCode {

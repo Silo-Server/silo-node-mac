@@ -58,11 +58,17 @@ struct PairingText: Equatable, Sendable {
         installerText = Self.prefix + Self.base64URLEncode(read)
     }
 
-    /// Where the node binary for this pairing is downloaded from.
+    /// Where the node binary for this pairing is downloaded from. With a
+    /// pinned server that is plain HTTP on the same port: the digest from
+    /// Admin, not the connection, is what proves the file.
     var binaryURL: URL {
         var components = URLComponents(url: core.appending(path: "api/v2/node-pairings/\(id)/binary"),
                                        resolvingAgainstBaseURL: false)
         components?.queryItems = [URLQueryItem(name: "sha256", value: sha256)]
+        if spki != nil, core.scheme?.lowercased() == "https" {
+            components?.scheme = "http"
+            components?.port = core.port ?? 443
+        }
         return components?.url ?? core
     }
 

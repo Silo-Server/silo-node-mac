@@ -27,7 +27,17 @@ struct PairingTextTests {
         #expect(!pairing.isUnencrypted)
         #expect(pairing.installerText == text)
         #expect(pairing.binaryURL.absoluteString
-            == "https://192.0.2.10:8090/silo/api/v2/node-pairings/p123/binary?sha256=\(digest)")
+            == "http://192.0.2.10:8090/silo/api/v2/node-pairings/p123/binary?sha256=\(digest)")
+    }
+
+    /// The installer keeps a pinned server's port, 443 when the address names
+    /// none, so the download must not fall back to HTTP's own port 80.
+    @Test func downloadsFromThePortTheInstallerUses() throws {
+        let base = ["core": "https://192.0.2.10", "id": "p1", "sha256": digest, "secret": "s"]
+        let pinned = try #require(PairingText(encode(base.merging(["spki": "n4bQ"]) { $1 })))
+        #expect(pinned.binaryURL.absoluteString == "http://192.0.2.10:443/api/v2/node-pairings/p1/binary?sha256=\(digest)")
+        let unpinned = try #require(PairingText(encode(base)))
+        #expect(unpinned.binaryURL.absoluteString == "https://192.0.2.10/api/v2/node-pairings/p1/binary?sha256=\(digest)")
     }
 
     @Test func refusesIncompleteText() {
